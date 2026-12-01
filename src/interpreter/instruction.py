@@ -319,7 +319,14 @@ async def ecdsa_verify_ops(operands: tuple[Operand, Operand, Operand], destinati
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
     op3 = await load_plaintext_from_operand(operands[2], registers, finalize_state, db, program)
     try:
-        hash_result = aleo_explorer_rust.ecdsa_verify_ops(variant, PlaintextValue(plaintext=op1).dump(), PlaintextValue(plaintext=op2).dump(), PlaintextValue(plaintext=op3).dump())
+        hash_result = aleo_explorer_rust.ecdsa_verify_ops(
+            variant,
+            PlaintextValue(plaintext=op1).dump(),
+            PlaintextValue(plaintext=op2).dump(),
+            PlaintextValue(plaintext=op3).dump(),
+            Network.network_id,
+            finalize_state.block_height,
+        )
     except ValueError as e:
         raise RustExecuteError(e)
     res = LiteralPlaintext(

@@ -11,7 +11,7 @@ import requests
 
 from aleo_types import ChallengeRequest, NodeType, u16, u64, Frame, Message, ChallengeResponse, \
     PeerRequest, Ping, PeerResponse, Pong, bool_, BlockLocators, Address, Signature, Option, Data, Vec, FixedSize, u8, \
-    Disconnect
+    u32, Disconnect
 from . import Network
 
 
@@ -334,6 +334,7 @@ class LightNode:
             version=Network.version,
             node_type=NodeType.Prover,
             block_locators=Option[BlockLocators](None),
+            oldest_retained=Option[u32](None),
         )
         await self.send_message(ping)
 

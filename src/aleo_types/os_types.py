@@ -1,3 +1,5 @@
+from typing import Optional
+
 from .vm_block import *
 
 class NodeType(IntEnumu8):
@@ -87,21 +89,60 @@ class BlockRequest(Message):
         return cls(start_height=start_height, end_height=end_height)
 
 
+class BlockUnavailable(Serializable):
+    class Reason(IntEnumu8):
+        Pruned = 0
+        NotYet = 1
+
+    # height is the oldest retained height for Pruned, the latest height for NotYet
+    def __init__(self, *, reason: Reason, height: u32):
+        self.reason = reason
+        self.height = height
+
+    def dump(self) -> bytes:
+        return self.reason.dump() + self.height.dump()
+
+    @classmethod
+    def load(cls, data: BytesIO):
+        reason = cls.Reason.load(data)
+        height = u32.load(data)
+        return cls(reason=reason, height=height)
+
+    def __str__(self):
+        return f"{self.reason.name}({self.height})"
+
+
 class BlockResponse(Message):
     type = Message.Type.BlockResponse
 
-    def __init__(self, *, request: BlockRequest, blocks: Data[Vec[Block, u8]], latest_consensus_version: Option[u16]):
+    def __init__(self, *, request: BlockRequest, blocks: Data[Vec[Block, u8]], latest_consensus_version: Option[u16],
+                 unavailable: Optional[BlockUnavailable]):
         self.request = request
         self.blocks = blocks
         self.latest_consensus_version = latest_consensus_version
+        self.unavailable = unavailable
 
     def dump(self) -> bytes:
+        if self.unavailable is not None:
+            return b"".join([
+                self.type.dump(),
+                u32(u32.max).dump(),
+                self.request.start_height.dump(),
+                self.request.end_height.dump(),
+                self.unavailable.dump(),
+            ])
         # it seems we don't ever need to serialize block responses, so skipping consensus version signalling
         return self.type.dump() + self.request.dump() + self.blocks.dump()
 
     @classmethod
     def load(cls, data: BytesIO):
         start_height = u32.load(data)
+        # u32::MAX is never a valid start height and marks a status reply without blocks
+        if start_height == u32.max:
+            request = BlockRequest.load(data)
+            unavailable = BlockUnavailable.load(data)
+            return cls(request=request, blocks=Data[Vec[Block, u8]](Vec[Block, u8]([])),
+                       latest_consensus_version=Option[u16](None), unavailable=unavailable)
         contains_consensus_version = start_height == 0
         if contains_consensus_version:
             request = BlockRequest.load(data)
@@ -112,7 +153,8 @@ class BlockResponse(Message):
             latest_consensus_version = u16.load(data)
         else:
             latest_consensus_version = None
-        return cls(request=request, blocks=blocks, latest_consensus_version=Option[u16](latest_consensus_version))
+        return cls(request=request, blocks=blocks, latest_consensus_version=Option[u16](latest_consensus_version),
+                   unavailable=None)
 
 
 class ChallengeRequest(Message):
@@ -295,20 +337,44 @@ class BlockLocators(Serializable):
 class Ping(Message):
     type = Message.Type.Ping
 
-    def __init__(self, *, version: u32, node_type: NodeType, block_locators: Option[BlockLocators]):
+    def __init__(self, *, version: u32, node_type: NodeType, block_locators: Option[BlockLocators],
+                 oldest_retained: Option[u32]):
         self.version = version
         self.node_type = node_type
         self.block_locators = block_locators
+        self.oldest_retained = oldest_retained
 
     def dump(self) -> bytes:
-        return self.type.dump() + self.version.dump() + self.node_type.dump() + self.block_locators.dump()
+        res = self.type.dump() + self.version.dump() + self.node_type.dump()
+        block_locators = self.block_locators.value
+        oldest_retained = self.oldest_retained.value
+        if block_locators is None:
+            if oldest_retained is not None:
+                raise ValueError("oldest_retained requires block locators")
+            return res + b"\x00"
+        if oldest_retained is None:
+            return res + b"\x01" + block_locators.dump()
+        return res + b"\x02" + block_locators.dump() + oldest_retained.dump()
 
     @classmethod
     def load(cls, data: BytesIO):
         version = u32.load(data)
         node_type = NodeType.load(data)
-        block_locators = Option[BlockLocators].load(data)
-        return cls(version=version, node_type=node_type, block_locators=block_locators)
+        marker = u8.load(data)
+        match marker:
+            case 0:
+                block_locators = None
+                oldest_retained = None
+            case 1:
+                block_locators = BlockLocators.load(data)
+                oldest_retained = None
+            case 2:
+                block_locators = BlockLocators.load(data)
+                oldest_retained = u32.load(data)
+            case _:
+                raise ValueError("invalid block locators marker")
+        return cls(version=version, node_type=node_type, block_locators=Option[BlockLocators](block_locators),
+                   oldest_retained=Option[u32](oldest_retained))
 
 class Pong(Message):
     type = Message.Type.Pong

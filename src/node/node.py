@@ -106,6 +106,23 @@ class Node:
             if self.handshake_state != 1:
                 raise Exception("handshake is not done")
             msg = frame.message
+            unavailable = msg.unavailable
+            if unavailable is not None:
+                print(f"peer cannot serve blocks {msg.request.start_height} to {msg.request.end_height}: {unavailable}")
+                if unavailable.reason == BlockUnavailable.Reason.NotYet:
+                    # the peer serves less than its locators advertise, keep the part it has
+                    remaining = [height for height in self.block_requests if height <= unavailable.height]
+                else:
+                    remaining = []
+                if len(remaining) == len(self.block_requests):
+                    raise ValueError("contradictory block response")
+                self.block_requests = remaining
+                if self.block_requests:
+                    await self._sync()
+                else:
+                    self.block_requests_deadline = float("inf")
+                    self.is_syncing = False
+                return
             for block in msg.blocks.value:
                 height = block.header.metadata.height
                 if height in self.block_requests:
@@ -280,7 +297,8 @@ class Node:
                         u32(): await self.explorer_request(explorer.Request.GetBlockHashByHeight(0)),
                     }),
                 )
-            )
+            ),
+            oldest_retained=Option[u32](None),
         )
         await self.send_message(ping)
 
