@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from enum import auto, EnumType
 from typing import TYPE_CHECKING
+from typing import Literal as Variant
 
 from .vm_basic import *
 
@@ -562,7 +563,7 @@ class ComponentChecksumOperand(Operand):
     def load(cls, data: BytesIO):
         return cls(program_id=Option[ProgramID].load(data), name=Identifier.load(data))
 
-N = TypeVar("N", bound=FixedSize)
+N = TypeVar("N", bound=int)
 
 class BlockTimestampOperand(Operand):
     type = Operand.Type.BlockTimestamp
@@ -604,7 +605,7 @@ class AleoGeneratorPowersOperand(Operand):
         return cls(index=Option[u32].load(data))
 
 class Literals(Serializable, JSONSerialize, Generic[N]):
-    types: N
+    types: ClassVar[Size]
 
     def __init__(self, *, operands: list[Operand], destination: Register):
         self.num_operands = self.types
@@ -614,13 +615,9 @@ class Literals(Serializable, JSONSerialize, Generic[N]):
         self.destination = destination
 
     @tp_cache
-    def __class_getitem__(cls, item: TType[N]) -> GenericAlias:
-        param_type = type(
-            f"Literals[{item}]",
-            (Literals,),
-            {"types": item},
-        )
-        return GenericAlias(param_type, item)
+    def __class_getitem__(cls, item: Any) -> TType[Self]:
+        size = fixed_size(item)
+        return specialize(Literals, f"{size}", types=size)
 
     def dump(self) -> bytes:
         res = b""
@@ -639,26 +636,24 @@ class Literals(Serializable, JSONSerialize, Generic[N]):
         return cls(operands=operands, destination=destination)
 
 
-class Variant(int):
-    def __class_getitem__(cls, item: int):
-        return cls(item)
+# Variant[x] is typing.Literal[x] to type checkers. Specialized classes store it as int(x).
+def variant_value(arg: Any) -> Any:
+    if get_origin(arg) is Variant:
+        return int(get_args(arg)[0])
+    return arg
 
-V = TypeVar("V", bound=Variant)
+V = TypeVar("V", bound=int)
 
 class AssertInstruction(Serializable, JSONSerialize, Generic[V]):
-    variant: V
+    variant: ClassVar[int]
 
     def __init__(self, *, operands: tuple[Operand, Operand]):
         self.operands = operands
 
     @tp_cache
-    def __class_getitem__(cls, item: TType[V]) -> GenericAlias:
-        param_type = type(
-            f"AssertInstruction[{item}]",
-            (AssertInstruction,),
-            {"variant": item},
-        )
-        return GenericAlias(param_type, item)
+    def __class_getitem__(cls, item: Any) -> TType[Self]:
+        variant = variant_value(item)
+        return specialize(AssertInstruction, f"{variant}", variant=variant)
 
     def dump(self) -> bytes:
         return b"".join(operand.dump() for operand in self.operands)
@@ -1224,7 +1219,7 @@ class DynamicRecordCastType(CastType):
 
 
 class CastInstruction(Serializable, JSONSerialize, Generic[V]):
-    type: V
+    type: ClassVar[int]
 
     class Type(IntEnum):
         Cast = 0
@@ -1236,13 +1231,9 @@ class CastInstruction(Serializable, JSONSerialize, Generic[V]):
         self.cast_type = cast_type
 
     @tp_cache
-    def __class_getitem__(cls, item: TType[V]) -> GenericAlias:
-        param_type = type(
-            f"CastInstruction[{item}]",
-            (CastInstruction,),
-            {"type": item},
-        )
-        return GenericAlias(param_type, item)
+    def __class_getitem__(cls, item: Any) -> TType[Self]:
+        variant = variant_value(item)
+        return specialize(CastInstruction, f"{variant}", type=variant)
 
     def dump(self) -> bytes:
         res = bytearray()
@@ -1275,7 +1266,7 @@ class EnumTypeValue(EnumType):
         return item
 
 class CommitInstruction(Serializable, Generic[V]):
-    type: V
+    type: ClassVar[int]
 
     class Type(IntEnum):
         CommitBHP256 = 0
@@ -1297,13 +1288,9 @@ class CommitInstruction(Serializable, Generic[V]):
         self.destination_type = destination_type
 
     @tp_cache
-    def __class_getitem__(cls, item: TType[V]) -> GenericAlias:
-        param_type = type(
-            f"CommitInstruction[{item}]",
-            (CommitInstruction,),
-            {"type": item},
-        )
-        return GenericAlias(param_type, item)
+    def __class_getitem__(cls, item: Any) -> TType[Self]:
+        variant = variant_value(item)
+        return specialize(CommitInstruction, f"{variant}", type=variant)
 
     def dump(self) -> bytes:
         return b"".join(o.dump() for o in self.operands) + self.destination.dump() + self.destination_type.dump()
@@ -1318,7 +1305,7 @@ class CommitInstruction(Serializable, Generic[V]):
 
 
 class HashInstruction(Serializable, JSONSerialize, Generic[V]):
-    type: V
+    type: ClassVar[int]
 
     class Type(IntEnum):
 
@@ -1381,13 +1368,9 @@ class HashInstruction(Serializable, JSONSerialize, Generic[V]):
         self.destination_type = destination_type
 
     @tp_cache
-    def __class_getitem__(cls, item: TType[V]) -> GenericAlias:
-        param_type = type(
-            f"HashInstruction[{item}]",
-            (HashInstruction,),
-            {"type": item},
-        )
-        return GenericAlias(param_type, item)
+    def __class_getitem__(cls, item: Any) -> TType[Self]:
+        variant = variant_value(item)
+        return specialize(HashInstruction, f"{variant}", type=variant)
 
     @classmethod
     def num_operands(cls, type_: Type, **_: Any) -> int:
@@ -1435,7 +1418,7 @@ class AsyncInstruction(Serializable, JSONSerialize):
         return cls(function_name=function_name, operands=operands, destination=destination)
 
 class DeserializeInstruction(Serializable, JSONSerialize, Generic[V]):
-    variant: V
+    variant: ClassVar[int]
 
     def __init__(self, *, operand: Operand, operand_type: ArrayType, destination: Register, destination_type: PlaintextType):
         self.operand = operand
@@ -1444,13 +1427,9 @@ class DeserializeInstruction(Serializable, JSONSerialize, Generic[V]):
         self.destination_type = destination_type
 
     @tp_cache
-    def __class_getitem__(cls, item: TType[V]) -> GenericAlias:
-        param_type = type(
-            f"DeserializeInstruction[{item}]",
-            (DeserializeInstruction,),
-            {"variant": item},
-        )
-        return GenericAlias(param_type, item)
+    def __class_getitem__(cls, item: Any) -> TType[Self]:
+        variant = variant_value(item)
+        return specialize(DeserializeInstruction, f"{variant}", variant=variant)
 
     def dump(self) -> bytes:
         return self.operand.dump() + self.operand_type.dump() + self.destination.dump() + self.destination_type.dump()
@@ -1464,7 +1443,7 @@ class DeserializeInstruction(Serializable, JSONSerialize, Generic[V]):
         return cls(operand=operand, operand_type=operand_type, destination=destination, destination_type=destination_type)
 
 class SerializeInstruction(Serializable, JSONSerialize, Generic[V]):
-    variant: V
+    variant: ClassVar[int]
 
     def __init__(self, *, operand: Operand, operand_type: PlaintextType, destination: Register, destination_type: ArrayType):
         self.operand = operand
@@ -1473,13 +1452,9 @@ class SerializeInstruction(Serializable, JSONSerialize, Generic[V]):
         self.destination_type = destination_type
 
     @tp_cache
-    def __class_getitem__(cls, item: TType[V]) -> GenericAlias:
-        param_type = type(
-            f"SerializeInstruction[{item}]",
-            (SerializeInstruction,),
-            {"variant": item},
-        )
-        return GenericAlias(param_type, item)
+    def __class_getitem__(cls, item: Any) -> TType[Self]:
+        variant = variant_value(item)
+        return specialize(SerializeInstruction, f"{variant}", variant=variant)
 
     def dump(self) -> bytes:
         return self.operand.dump() + self.operand_type.dump() + self.destination.dump() + self.destination_type.dump()
@@ -1567,7 +1542,7 @@ class GetRecordDynamicInstruction(Serializable, JSONSerialize):
 
 
 class SnarkVerifyInstruction(Serializable, JSONSerialize, Generic[V]):
-    variant: V
+    variant: ClassVar[int]
 
     class Type(IntEnum):
         SnarkVerify = 0
@@ -1578,13 +1553,9 @@ class SnarkVerifyInstruction(Serializable, JSONSerialize, Generic[V]):
         self.destination = destination
 
     @tp_cache
-    def __class_getitem__(cls, item: TType[V]) -> GenericAlias:
-        param_type = type(
-            f"SnarkVerifyInstruction[{item}]",
-            (SnarkVerifyInstruction,),
-            {"variant": item},
-        )
-        return GenericAlias(param_type, item)
+    def __class_getitem__(cls, item: Any) -> TType[Self]:
+        variant = variant_value(item)
+        return specialize(SnarkVerifyInstruction, f"{variant}", variant=variant)
 
     def dump(self) -> bytes:
         return self.operands.dump() + self.destination.dump()
@@ -1597,7 +1568,7 @@ class SnarkVerifyInstruction(Serializable, JSONSerialize, Generic[V]):
 
 
 class ECDSAVerifyInstruction(Serializable, JSONSerialize, Generic[V]):
-    variant: V
+    variant: ClassVar[int]
 
     class Type(IntEnum):
 
@@ -1631,13 +1602,9 @@ class ECDSAVerifyInstruction(Serializable, JSONSerialize, Generic[V]):
         self.destination = destination
 
     @tp_cache
-    def __class_getitem__(cls, item: TType[V]) -> GenericAlias:
-        param_type = type(
-            f"ECDSAVerifyInstruction[{item}]",
-            (ECDSAVerifyInstruction,),
-            {"variant": item},
-        )
-        return GenericAlias(param_type, item)
+    def __class_getitem__(cls, item: Any) -> TType[Self]:
+        variant = variant_value(item)
+        return specialize(ECDSAVerifyInstruction, f"{variant}", variant=variant)
 
     def dump(self) -> bytes:
         return b"".join(op.dump() for op in self.operands) + self.destination.dump()
@@ -2141,7 +2108,7 @@ class Instruction(Serializable, JSONSerialize):
         Type.Xor: 500,
     }
 
-    def __init__(self, *, type_: Type, literals: Literals[N] | AssertInstruction[Any] | CallInstruction | CallDynamicInstruction | CastInstruction[Any] | CommitInstruction[Any] | HashInstruction[Any] | AsyncInstruction | DeserializeInstruction[V] | SerializeInstruction[V] | ECDSAVerifyInstruction[V] | GetRecordDynamicInstruction | SnarkVerifyInstruction[V]):
+    def __init__(self, *, type_: Type, literals: Literals[Any] | AssertInstruction[Any] | CallInstruction | CallDynamicInstruction | CastInstruction[Any] | CommitInstruction[Any] | HashInstruction[Any] | AsyncInstruction | DeserializeInstruction[V] | SerializeInstruction[V] | ECDSAVerifyInstruction[V] | GetRecordDynamicInstruction | SnarkVerifyInstruction[V]):
         self.type = type_
         self.literals = literals
 

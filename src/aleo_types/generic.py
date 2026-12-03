@@ -1,23 +1,30 @@
 import functools
-import sys
-from types import GenericAlias
-from typing import Generic, TypeVar, TypeVarTuple, TypeGuard, cast, Callable, Hashable
+from typing import ClassVar, Generic, TypeVar, TypeVarTuple, TypeGuard, cast, get_args, get_origin, Callable, Hashable
+from typing import Literal as FixedSize
 
 from .basic import *
 from .serialize import JSONSerialize
 
 
-class FixedSize(int, JSONSerialize):
-    def __class_getitem__(cls, item: int):
-        return FixedSize(item)
-
+# FixedSize[n] is typing.Literal[n] to type checkers. Specialized classes store it as Size(n).
+class Size(int, JSONSerialize):
     def json(self, compatible: bool = False) -> JSONType:
         return int(self)
 
 
+def fixed_size(arg: Any) -> Any:
+    if get_origin(arg) is FixedSize:
+        return Size(get_args(arg)[0])
+    return arg
+
+
+def specialize(base: TType[Any], label: str, **attributes: Any) -> Any:
+    return type(f"{base.__name__}[{label}]", (base,), attributes)
+
+
 T = TypeVar('T', bound=Serializable)
 TP = TypeVarTuple('TP')
-L = TypeVar('L', bound=Int | FixedSize)
+L = TypeVar('L', bound=int)
 I_co = TypeVar('I_co', bound=Int, covariant=True)
 
 # from cpython 3.11.6
@@ -44,29 +51,22 @@ def tp_cache(func: Optional[Callable[..., Any]] = None, /, *, typed: bool = Fals
     return decorator
 
 def is_serializable(t: Any) -> TypeGuard[TType[Serializable]]:
-    if sys.version_info >= (3, 12) and isinstance(t, GenericAlias):
-        t = t.__origin__
     return isinstance(t, Serializable)
 
 class Tuple(tuple[*TP], Serializable, JSONSerialize):
-    types: tuple[TType[Serializable], ...]
+    types: ClassVar[tuple[TType[Serializable], ...]]
 
     def __new__(cls, value: tuple[*TP]):
         return tuple.__new__(cls, value)
 
     @tp_cache
-    def __class_getitem__(cls, key: Any | tuple[Any, ...]) -> GenericAlias: # type: ignore
+    def __class_getitem__(cls, key: Any | tuple[Any, ...]) -> TType[Self]: # type: ignore
         if not isinstance(key, tuple):
             key = (key,)
         for t in key:
             if not is_serializable(t):
                 raise TypeError(f"expected Serializable type, got {t}")
-        param_type = type(
-            f"Tuple[{', '.join(cast(TType[Serializable], t).__name__ for t in key)}]",
-            (Tuple,),
-            {"types": key},
-        )
-        return GenericAlias(param_type, key)
+        return specialize(Tuple, ", ".join(cast(TType[Serializable], t).__name__ for t in key), types=key)
 
     def dump(self) -> bytes:
         return b"".join(cast(Serializable, t).dump() for t in self)
@@ -88,20 +88,19 @@ class Tuple(tuple[*TP], Serializable, JSONSerialize):
 
 
 class Vec(list[T], Serializable, JSONSerialize, Generic[T, L]):
-    types: tuple[TType[T], TType[L]]
+    types: ClassVar[tuple[TType[Any], TType[Int] | Size]]
 
-    # noinspection PyMissingConstructor
     def __init__(self, value: list[T]):
-        list[T].__init__(self, value)
+        super().__init__(value)
         self._type = self.types[0]
-        if isinstance(self.types[1], FixedSize):
+        if isinstance(self.types[1], Size):
             self._size = self.types[1]
         else:
             self._size_type = self.types[1]
             self._size = self._size_type(len(value))
 
     @tp_cache
-    def __class_getitem__(cls, key: Any | tuple[Any, ...]) -> GenericAlias: # type: ignore
+    def __class_getitem__(cls, key: Any | tuple[Any, ...]) -> TType[Self]: # type: ignore
         if not isinstance(key, tuple):
             raise TypeError("expected type and size")
         if len(key) != 2:
@@ -109,18 +108,11 @@ class Vec(list[T], Serializable, JSONSerialize, Generic[T, L]):
         var_type, size_type = key
         if not is_serializable(var_type):
             raise TypeError(f"expected Serializable type, got {var_type}")
-        if not (isinstance(size_type, FixedSize) or issubclass(size_type, Int)):
+        size_type = fixed_size(size_type)
+        if not (isinstance(size_type, Size) or issubclass(size_type, Int)):
             raise TypeError(f"expected Int or FixedSize type, got {size_type}")
-        if isinstance(size_type, int):
-            class_name = f"Vec[{var_type.__name__}, {size_type}]"
-        else:
-            class_name = f"Vec[{var_type.__name__}, {size_type.__name__}]"
-        param_type = type(
-            class_name,
-            (Vec,),
-            {"types": key},
-        )
-        return GenericAlias(param_type, key)
+        size_name = f"{size_type}" if isinstance(size_type, int) else size_type.__name__
+        return specialize(Vec, f"{var_type.__name__}, {size_name}", types=(var_type, size_type))
 
     def dump(self) -> bytes:
         res = b""
@@ -133,14 +125,14 @@ class Vec(list[T], Serializable, JSONSerialize, Generic[T, L]):
     @classmethod
     def load(cls, data: BytesIO) -> Self:
         value_type, size_type = cls.types
-        if isinstance(size_type, FixedSize):
+        if isinstance(size_type, Size):
             size = size_type
         else:
-            size = cast(Int, size_type).load(data)
+            size = size_type.load(data)
         return cls(list(value_type.load(data) for _ in range(size)))
 
     def json(self, compatible: bool = False) -> JSONType:
-        if isinstance(self._type, GenericAlias) and issubclass(self._type.__origin__, Tuple):
+        if issubclass(self._type, Tuple):
             res1: dict[str, Any] = {}
             for tup in self:
                 if not isinstance(tup, Tuple):
@@ -167,21 +159,16 @@ class Vec(list[T], Serializable, JSONSerialize, Generic[T, L]):
 
 
 class Option(Serializable, JSONSerialize, Generic[T]):
-    types: TType[T]
+    types: ClassVar[TType[Any]]
 
     def __init__(self, value: Optional[T]):
         self.value = value
 
     @tp_cache
-    def __class_getitem__(cls, key: Any | tuple[Any, ...]) -> GenericAlias:
+    def __class_getitem__(cls, key: Any | tuple[Any, ...]) -> TType[Self]:
         if isinstance(key, tuple):
             raise TypeError("expected one type")
-        param_type = type(
-            f"Option[{key.__name__}]",
-            (Option,),
-            {"types": key},
-        )
-        return GenericAlias(param_type, (key,))
+        return specialize(Option, key.__name__, types=key)
 
     def dump(self) -> bytes:
         if self.value is None:

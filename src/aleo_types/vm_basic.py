@@ -492,20 +492,15 @@ class Signature(Serializable, JSONSerialize):
 
 
 class Data(Serializable, Generic[T]):
-    types: TType[T]
+    types: ClassVar[TType[Any]]
     version = u8(1)
 
     def __init__(self, value: T):
         self.value = value
 
     @tp_cache
-    def __class_getitem__(cls, key: TType[T]) -> GenericAlias:
-        param_type = type(
-            f"Data[{key.__name__}]",
-            (Data,),
-            {"types": key},
-        )
-        return GenericAlias(param_type, key)
+    def __class_getitem__(cls, key: TType[T]) -> TType[Self]:
+        return specialize(Data, key.__name__, types=key)
 
     def dump(self) -> bytes:
         data = self.value.dump()
