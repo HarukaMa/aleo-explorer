@@ -105,7 +105,12 @@ async def _execute_commands(db: Database, cur: Optional[psycopg.AsyncCursor[dict
     pc = 0
 
     def load_mapping_cache_id(program_id_: ProgramID, mapping_: Identifier):
-        mapping_id_ = Field.loads(cached_get_mapping_id(str(program_id_), str(mapping_)))
+        from node import Network
+        pid = str(program_id_)
+        if Network.is_builtin_program(pid) and not Network.builtin_mapping_exists_at(pid, str(mapping_), int(finalize_state.block_height)):
+            raise ExecuteError(f"mapping {program_id_}/{mapping_} not found", None, disasm_command(c),
+                               transition_index, str(program.id), str(function_name))
+        mapping_id_ = Field.loads(cached_get_mapping_id(pid, str(mapping_)))
         if not allow_state_change and mapping_id_ not in local_mapping_cache:
             local_mapping_cache[mapping_id_] = {}
         return mapping_id_

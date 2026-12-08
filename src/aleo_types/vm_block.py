@@ -3277,9 +3277,14 @@ async def _fee_programs(
         if program_id in seen:
             return
         seen.add(program_id)
-        if program_id == "credits.aleo":
-            from node import Network
-            program, edition = Network.builtin_programs[block_height >= Network.consensus_v8_height]
+        from node import Network
+        if Network.is_builtin_program(program_id):
+            entry = Network.get_builtin_program_at(program_id, block_height)
+            if entry is None:
+                raise RuntimeError(f"program {program_id} not found at transaction")
+            program, edition = entry
+            for imported in program.imports:
+                await add_program(str(imported.program_id))
             result.append((program.dump(), int(edition)))
             return
         edition = await db.get_program_edition_at_context(program_id, block_height, transaction_index)

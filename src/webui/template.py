@@ -86,7 +86,6 @@ def network_tag(_: str):
     names = {
         "mainnet": "Mainnet",
         "testnet": "Testnet",
-        "canary": "Canary",
     }
     network = os.environ.get("NETWORK", "unknown")
     if network not in names:

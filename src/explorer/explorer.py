@@ -75,8 +75,9 @@ class Explorer:
             MappingCache(self.db)
             await self.check_clear()
             await self.check_dev_mode()
-            for program, edition in Network.builtin_programs:
-                await init_builtin_program(self.db, program, edition)
+            for program, edition, activation_height in Network.builtin_programs:
+                if activation_height is not None:
+                    await init_builtin_program(self.db, program, edition, activation_height)
             await self.check_genesis()
             if await self.db.check_dirty():
                 if not os.path.exists("revert_flag"):

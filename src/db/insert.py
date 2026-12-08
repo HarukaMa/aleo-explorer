@@ -106,8 +106,6 @@ class DummyBlockTimer:
 
 GlobalBlockTimer: BlockTimer | DummyBlockTimer = BlockTimer() if os.getenv("BLOCK_TIMING") else DummyBlockTimer()
 
-canary_stake_reward_cache: dict[Address, int] = defaultdict(int)
-
 class DatabaseInsert(DatabaseBase):
 
     @staticmethod
@@ -335,11 +333,12 @@ class DatabaseInsert(DatabaseBase):
     @staticmethod
     async def _increment_call_count(cur: psycopg.AsyncCursor[DictRow], transition: Transition, height: int):
         program_id = str(transition.program_id)
-        if program_id == "credits.aleo":
-            from node import Network
+        from node import Network
+        builtin = Network.get_builtin_program_at(program_id, height)
+        if builtin is not None:
             await cur.execute(
                 "SELECT id FROM program WHERE program_id = %s AND edition = %s",
-                (program_id, int(height >= Network.consensus_v8_height))
+                (program_id, builtin[1])
             )
         else:
             await cur.execute(
@@ -981,16 +980,12 @@ class DatabaseInsert(DatabaseBase):
             }
 
 
-        from node import Network
-        if Network.network_id == 2 and height % 1000 != 0:
-            await self._set_db_dirty(True)
-        else:
-            await cur.executemany(
-                "INSERT INTO mapping_bonded_value (key_id, key, value) VALUES (%s, %s, %s) "
-                "ON CONFLICT (key_id) DO UPDATE SET value = EXCLUDED.value",
-                [(str(k), v["key"].dump(), v["value"].dump()) for k, v in MappingCache()[bonded_mapping_id] if v is not None]
-            )
-            await self._set_db_dirty(False)
+        await cur.executemany(
+            "INSERT INTO mapping_bonded_value (key_id, key, value) VALUES (%s, %s, %s) "
+            "ON CONFLICT (key_id) DO UPDATE SET value = EXCLUDED.value",
+            [(str(k), v["key"].dump(), v["value"].dump()) for k, v in MappingCache()[bonded_mapping_id] if v is not None]
+        )
+        await self._set_db_dirty(False)
 
         MappingCache()[delegated_mapping_id].clear()
         delegated_mapping: dict[str, dict[str, str]] = {}
@@ -1382,28 +1377,11 @@ class DatabaseInsert(DatabaseBase):
                 delegated = self._next_delegated(stakers)
                 committee_members = self._next_committee_members(committee_members, stakers)
 
-                from node import Network
-                if Network.network_id == 2:
-                    if not canary_stake_reward_cache:
-                        await cur.execute("SELECT * FROM address_stake_reward")
-                        for row in await cur.fetchall():
-                            canary_stake_reward_cache[Address.loads(row["address"])] = row["stake_reward"]
-                    for address, amount in stake_rewards.items():
-                        canary_stake_reward_cache[address] += amount
-                    if height % 1000 != 0:
-                        await self._set_db_dirty(True)
-                    else:
-                        await cur.executemany(
-                            "INSERT INTO address_stake_reward (address, stake_reward) VALUES (%s, %s) "
-                            "ON CONFLICT (address) DO UPDATE SET stake_reward = EXCLUDED.stake_reward",
-                            [(str(address), amount) for address, amount in canary_stake_reward_cache.items()]
-                        )
-                else:
-                    await cur.executemany(
-                        "INSERT INTO address_stake_reward (address, stake_reward) VALUES (%s, %s) "
-                        "ON CONFLICT (address) DO UPDATE SET stake_reward = address_stake_reward.stake_reward + EXCLUDED.stake_reward",
-                        [(str(address), amount) for address, amount in stake_rewards.items()]
-                    )
+                await cur.executemany(
+                    "INSERT INTO address_stake_reward (address, stake_reward) VALUES (%s, %s) "
+                    "ON CONFLICT (address) DO UPDATE SET stake_reward = address_stake_reward.stake_reward + EXCLUDED.stake_reward",
+                    [(str(address), amount) for address, amount in stake_rewards.items()]
+                )
 
                 total_stake_reward = sum(stake_rewards.values())
                 supply_tracker.mint(total_stake_reward)
@@ -1966,7 +1944,6 @@ class DatabaseInsert(DatabaseBase):
         network_history_interval = {
             0: 100,
             1: 100,
-            2: 1000,
         }
         from node import Network
         interval = network_history_interval[Network.network_id]

@@ -186,9 +186,10 @@ class DatabaseProgram(DatabaseBase):
         block_height: int,
         transaction_index: int,
     ) -> int | None:
-        if program_id == "credits.aleo":
-            from node import Network
-            return int(block_height >= Network.consensus_v8_height)
+        from node import Network
+        if Network.is_builtin_program(program_id):
+            entry = Network.get_builtin_program_at(program_id, block_height)
+            return None if entry is None else entry[1]
         async with self.pool.connection() as conn:
             async with conn.cursor() as cur:
                 try:
@@ -253,13 +254,9 @@ class DatabaseProgram(DatabaseBase):
 
 
     async def _get_program_call_bounds(self, cur: Any, program_id: str, edition: int) -> tuple[tuple[int, int], tuple[int, int] | None] | None:
-        if program_id == "credits.aleo":
-            from node import Network
-            if edition == 0:
-                return (0, -1), (Network.consensus_v8_height, -1)
-            if edition == 1:
-                return (Network.consensus_v8_height, -1), None
-            return None
+        from node import Network
+        if Network.is_builtin_program(program_id):
+            return Network.get_builtin_edition_bounds(program_id, edition)
         await cur.execute(
             "SELECT p.edition, b.height, ct.index FROM program p "
             "JOIN transaction_deploy td ON p.transaction_deploy_id = td.id "

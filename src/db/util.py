@@ -55,6 +55,7 @@ class DatabaseUtil(DatabaseBase):
                 raise
 
     async def revert_to_last_backup(self, height: Optional[int]):
+        from node import Network
         signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
         async with self.pool.connection() as conn:
             async with conn.cursor() as cur:
@@ -135,6 +136,8 @@ class DatabaseUtil(DatabaseBase):
                         "DELETE FROM mapping_bonded_history WHERE height > %s",
                         (height,)
                     )
+                    for program in Network.get_builtin_programs_introduced_between(height, latest_height):
+                        await cur.execute("DELETE FROM mapping WHERE program_id = %s", (str(program.id),))
 
                     await cur.execute("truncate table mapping_bonded_value restart identity")
 
@@ -223,9 +226,9 @@ class DatabaseUtil(DatabaseBase):
                                 else:
                                     raise NotImplementedError
                                 for ts in transitions:
-                                    if ts.program_id == "credits.aleo":
-                                        from node import Network
-                                        edition = int(block.height >= Network.consensus_v8_height)
+                                    builtin = Network.get_builtin_program_at(str(ts.program_id), int(block.height))
+                                    if builtin is not None:
+                                        edition = builtin[1]
                                     else:
                                         await cur.execute(
                                             "SELECT MAX(edition) as edition FROM program WHERE program_id = %s",

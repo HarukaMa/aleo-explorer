@@ -11,10 +11,11 @@ from interpreter.utils import FinalizeState
 from util.global_cache import global_mapping_cache, global_program_cache, get_program, MappingCache, MappingCacheDict
 
 
-async def init_builtin_program(db: Database, program: Program, edition: int):
-    for mapping in program.mappings.keys():
-        mapping_id = Field.loads(cached_get_mapping_id(str(program.id), str(mapping)))
-        await db.initialize_builtin_mapping(str(mapping_id), str(program.id), str(mapping))
+async def init_builtin_program(db: Database, program: Program, edition: int, activation_height: int = 0):
+    if activation_height == 0:
+        for mapping in program.mappings:
+            mapping_id = cached_get_mapping_id(str(program.id), str(mapping))
+            await db.initialize_builtin_mapping(mapping_id, str(program.id), str(mapping))
     if await db.get_program(str(program.id), edition) is None:
         await db.save_builtin_program(program, edition)
 
@@ -43,7 +44,7 @@ async def _execute_public_fee(db: Database, cur: psycopg.AsyncCursor[dict[str, A
                                    mapping_cache, local_mapping_cache, allow_state_change)
 
 async def finalize_deploy(db: Database, cur: psycopg.AsyncCursor[dict[str, Any]], finalize_state: FinalizeState,
-                          confirmed_transaction: ConfirmedTransaction
+                          confirmed_transaction: ConfirmedTransaction, deployments_frozen: bool
                           ) -> tuple[list[FinalizeOperation], list[dict[str, Any]], Optional[str]]:
     transaction = confirmed_transaction.transaction
     if isinstance(transaction, (DeployTransaction, FeeTransaction)):
@@ -75,6 +76,8 @@ async def finalize_deploy(db: Database, cur: psycopg.AsyncCursor[dict[str, Any]]
         rejected_reason = None
         owner = cast(DeployTransaction, transaction).owner.address
     elif isinstance(confirmed_transaction, RejectedDeploy):
+        if deployments_frozen:
+            return confirmed_transaction.finalize, operations, "deployments are frozen"
         rejected = cast(RejectedDeployment, confirmed_transaction.rejected)
         is_amendment = isinstance(rejected.deploy, DeploymentV3)
         expected_operations = confirmed_transaction.finalize
@@ -283,15 +286,40 @@ async def finalize_execute(db: Database, cur: psycopg.AsyncCursor[dict[str, Any]
             operations.extend(await _execute_public_fee(db, cur, finalize_state, transition, MappingCache(), {}, True))
     return expected_operations, operations, reject_reason
 
+async def _deployments_frozen(db: Database, height: int) -> bool:
+    program_id = "aleo_protocol_controls.aleo"
+    key = LiteralPlaintext(literal=Literal(type_=Literal.Type.U8, primitive=u8(0)))
+    raw = await db.get_mapping_value(program_id, "freeze", cached_get_key_id(program_id, "freeze", key.dump()))
+    if raw is None:
+        return False
+    window = cast(StructPlaintext, cast(PlaintextValue, Value.load(BytesIO(raw))).plaintext)
+    start = cast(LiteralPlaintext, window.get_member(Identifier(value="start"))).literal.primitive
+    end = cast(LiteralPlaintext, window.get_member(Identifier(value="end"))).literal.primitive
+    return cast(u32, start) <= height < cast(u32, end)
+
+
 @profile  # pyright: ignore [reportUntypedFunctionDecorator]
 async def finalize_block(db: Database, cur: psycopg.AsyncCursor[dict[str, Any]], block: Block) -> list[Optional[str]]:
     finalize_state = FinalizeState(block)
+    from node import Network
+    height = int(block.height)
+    if height > 0:
+        for program, _ in Network.get_builtin_programs_activated_at(height):
+            for mapping in program.mappings:
+                mapping_id = cached_get_mapping_id(str(program.id), str(mapping))
+                if not await db.mapping_id_exists(mapping_id):
+                    await Database.initialize_mapping(cur, mapping_id, str(program.id), str(mapping))
+    deployments_frozen = (
+        Network.get_builtin_program_at("aleo_protocol_controls.aleo", height) is not None
+        and any(isinstance(tx, RejectedDeploy) for tx in block.transactions.transactions)
+        and await _deployments_frozen(db, height)
+    )
     reject_reasons: list[Optional[str]] = []
     for confirmed_transaction in block.transactions.transactions:
         confirmed_transaction: ConfirmedTransaction
         CTType = ConfirmedTransaction.Type
         if confirmed_transaction.type in [CTType.AcceptedDeploy, CTType.RejectedDeploy]:
-            expected_operations, operations, reject_reason = await finalize_deploy(db, cur, finalize_state, confirmed_transaction)
+            expected_operations, operations, reject_reason = await finalize_deploy(db, cur, finalize_state, confirmed_transaction, deployments_frozen)
         elif confirmed_transaction.type in [CTType.AcceptedExecute, CTType.RejectedExecute]:
             expected_operations, operations, reject_reason = await finalize_execute(db, cur, finalize_state, confirmed_transaction)
         else:
