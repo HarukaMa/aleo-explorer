@@ -8,7 +8,7 @@ from ..param import NetworkBase, load_program
 class Mainnet(NetworkBase):
     edition = u16()
     network_id = u16()
-    version = u32(34)
+    version = u32(35)
 
     genesis_block = Block.load(BytesIO(open(os.path.join(os.path.dirname(__file__), "block.genesis"), "rb").read()))
     dev_genesis_block = Block.load(BytesIO(open(os.path.join(os.path.dirname(__file__), "dev.genesis"), "rb").read()))
@@ -24,7 +24,7 @@ class Mainnet(NetworkBase):
     consensus_v9_height = 10_272_000
     consensus_v12_height = 13_815_000
     consensus_v13_height = 16_850_000
-    consensus_v24_height = None
+    consensus_v24_height = 24_951_000
 
     builtin_programs = [
         (load_program("credits.aleo"), 0, 0),

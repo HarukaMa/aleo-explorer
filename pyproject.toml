@@ -41,7 +41,7 @@ docs = [
 
 [tool.uv.sources]
 aleo-explorer-rust = [
-  { git = "https://github.com/HarukaMa/aleo-explorer-rust.git", rev = "65741a60772108fabfab22947d104bf29bfdad36" },
+  { git = "https://github.com/HarukaMa/aleo-explorer-rust.git", rev = "e204f9268b6c9c7e28c49e974ea8f99813f13c3b" },
 ]
 
 [tool.hatch.build.targets.sdist]
