@@ -9,4 +9,3 @@ python_multipart~=0.0.20
 minify-html~=0.18.1
 asgiref~=3.11.1
 simplejson~=3.20.2
-nest_asyncio~=1.6.0

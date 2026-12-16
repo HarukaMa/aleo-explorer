@@ -70,13 +70,13 @@ async def execute_finalizer(db: Database, cur: Optional[psycopg.AsyncCursor[dict
         if len(inputs) != len(finalize.inputs):
             raise TypeError("invalid number of inputs")
         for fi, i in zip(finalize.inputs, inputs):
-            if isinstance(fi.finalize_type, DynamicFutureFinalizeType):
-                if not isinstance(i, (FutureValue, DynamicFutureValue)):
+            if type(fi.finalize_type) is DynamicFutureFinalizeType:
+                if type(i) is not FutureValue and type(i) is not DynamicFutureValue:
                     raise TypeError("invalid input type: expected future or dynamic future")
             elif fi.finalize_type.type.name != i.type.name:
                 raise TypeError("invalid input type")
             ir = fi.register
-            if not isinstance(ir, LocatorRegister):
+            if type(ir) is not LocatorRegister:
                 raise TypeError("invalid input register type")
             registers[int(ir.locator)] = i
 
@@ -118,15 +118,15 @@ async def _execute_commands(db: Database, cur: Optional[psycopg.AsyncCursor[dict
     while pc < len(commands):
         c = commands[pc]
         if debug:
-            if isinstance(c, InstructionCommand):
+            if type(c) is InstructionCommand:
                 print(disasm_instruction(c.instruction))
             else:
                 print(disasm_command(c))
 
         try:
-            if isinstance(c, InstructionCommand):
+            if type(c) is InstructionCommand:
                 instruction = c.instruction
-                if isinstance(instruction.literals, CallInstruction):
+                if type(instruction.literals) is CallInstruction:
                     await _invoke_view(
                         instruction.literals, db, cur, finalize_state, transitions, transition_index,
                         transition_index_executed, program, registers, mapping_cache, local_mapping_cache,
@@ -141,12 +141,12 @@ async def _execute_commands(db: Database, cur: Optional[psycopg.AsyncCursor[dict
                         registers.dump()
                         raise
 
-            elif isinstance(c, ContainsCommand):
+            elif type(c) is ContainsCommand:
                 operator = c.mapping
-                if isinstance(operator, LocatorCallOperator):
+                if type(operator) is LocatorCallOperator:
                     program_id = operator.locator.id
                     mapping = operator.locator.resource
-                elif isinstance(operator, ResourceCallOperator):
+                elif type(operator) is ResourceCallOperator:
                     program_id = program.id
                     mapping = operator.resource
                 else:
@@ -171,12 +171,12 @@ async def _execute_commands(db: Database, cur: Optional[psycopg.AsyncCursor[dict
                 destination = c.destination
                 store_plaintext_to_register(value.plaintext, destination, registers)
 
-            elif isinstance(c, GetCommand | GetOrUseCommand):
+            elif type(c) is GetCommand or type(c) is GetOrUseCommand:
                 operator = c.mapping
-                if isinstance(operator, LocatorCallOperator):
+                if type(operator) is LocatorCallOperator:
                     program_id = operator.locator.id
                     mapping = operator.locator.resource
-                elif isinstance(operator, ResourceCallOperator):
+                elif type(operator) is ResourceCallOperator:
                     program_id = program.id
                     mapping = operator.resource
                 else:
@@ -187,7 +187,7 @@ async def _execute_commands(db: Database, cur: Optional[psycopg.AsyncCursor[dict
 
                 if not allow_state_change and key_id in local_mapping_cache[mapping_id]:
                     if local_mapping_cache[mapping_id][key_id]["value"] is None:
-                        if isinstance(c, GetCommand):
+                        if type(c) is not GetOrUseCommand:
                             raise ExecuteError(f"key {key} not found in mapping {mapping}", None, disasm_command(c), transition_index, str(program.id), str(function_name))
                         default = await load_plaintext_from_operand(c.default, registers, finalize_state, db, program)
                         value = PlaintextValue(plaintext=default)
@@ -196,7 +196,7 @@ async def _execute_commands(db: Database, cur: Optional[psycopg.AsyncCursor[dict
                 else:
                     data = await mapping_cache[mapping_id][key_id]
                     if data is None:
-                        if isinstance(c, GetCommand):
+                        if type(c) is not GetOrUseCommand:
                             raise ExecuteError(f"key {key} not found in mapping {mapping}", None, disasm_command(c), transition_index, str(program.id), str(function_name))
                         default = await load_plaintext_from_operand(c.default, registers, finalize_state, db, program)
                         value = PlaintextValue(plaintext=default)
@@ -204,12 +204,12 @@ async def _execute_commands(db: Database, cur: Optional[psycopg.AsyncCursor[dict
                         value = data["value"]
                 if debug:
                     print(f"get {mapping}[{key}] = {value}")
-                if not isinstance(value, PlaintextValue):
+                if type(value) is not PlaintextValue:
                     raise TypeError("invalid value type")
                 destination = c.destination
                 store_plaintext_to_register(value.plaintext, destination, registers)
 
-            elif isinstance(c, SetCommand):
+            elif type(c) is SetCommand:
                 mapping_id = load_mapping_cache_id(program.id, c.mapping)
                 key = await load_plaintext_from_operand(c.key, registers, finalize_state, db, program)
                 value = PlaintextValue(plaintext=await load_plaintext_from_operand(c.value, registers, finalize_state, db, program))
@@ -240,7 +240,7 @@ async def _execute_commands(db: Database, cur: Optional[psycopg.AsyncCursor[dict
                     "from_transaction": True,
                 })
 
-            elif isinstance(c, RandChaChaCommand):
+            elif type(c) is RandChaChaCommand:
                 from node import Network
 
                 additional_seeds: list[bytes] = []
@@ -271,7 +271,7 @@ async def _execute_commands(db: Database, cur: Optional[psycopg.AsyncCursor[dict
                 )
                 store_plaintext_to_register(res, c.destination, registers)
 
-            elif isinstance(c, RemoveCommand):
+            elif type(c) is RemoveCommand:
                 mapping_id = load_mapping_cache_id(program.id, c.mapping)
                 key = await load_plaintext_from_operand(c.key, registers, finalize_state, db, program)
                 key_id = Field.loads(cached_get_key_id(str(program.id), str(c.mapping), key.dump()))
@@ -321,23 +321,23 @@ async def _execute_commands(db: Database, cur: Optional[psycopg.AsyncCursor[dict
                     "from_transaction": True,
                 })
 
-            elif isinstance(c, (BranchEqCommand, BranchNeqCommand)):
+            elif type(c) is BranchEqCommand or type(c) is BranchNeqCommand:
                 first = await load_plaintext_from_operand(c.first, registers, finalize_state, db, program)
                 second = await load_plaintext_from_operand(c.second, registers, finalize_state, db, program)
-                if (first == second and isinstance(c, BranchEqCommand)) or (first != second and isinstance(c, BranchNeqCommand)):
+                if (first == second and type(c) is BranchEqCommand) or (first != second and type(c) is BranchNeqCommand):
                     pc = positions[c.position]
                     continue
 
-            elif isinstance(c, PositionCommand):
+            elif type(c) is PositionCommand:
                 pass
 
-            elif isinstance(c, AwaitCommand):
+            elif type(c) is AwaitCommand:
                 register = c.register
-                if not isinstance(register, LocatorRegister):
+                if type(register) is not LocatorRegister:
                     raise ValueError("register is not locator")
                 reg_value = registers[int(register.locator)]
 
-                if isinstance(reg_value, DynamicFutureValue):
+                if type(reg_value) is DynamicFutureValue:
                     if dynamic_future_map is None:
                         raise RuntimeError("dynamic future encountered but no dynamic_future_map provided")
                     key = reg_value.dynamic_future.key()
@@ -362,7 +362,7 @@ async def _execute_commands(db: Database, cur: Optional[psycopg.AsyncCursor[dict
                     await execute_finalizer(db, cur, finalize_state, transitions, transition_index_executed, call_program, call_future.function_name, call_inputs, mapping_cache, local_mapping_cache, allow_state_change, dynamic_future_map=dynamic_future_map)
                 )
 
-            elif isinstance(c, ContainsDynamicCommand):
+            elif type(c) is ContainsDynamicCommand:
                 program_id, mapping = await resolve_dynamic_program_mapping(list(c.operands[:3]), registers, finalize_state, db, program)
                 mapping_id = load_mapping_cache_id(program_id, mapping)
                 key = await load_plaintext_from_operand(c.operands[3], registers, finalize_state, db, program)
@@ -379,7 +379,7 @@ async def _execute_commands(db: Database, cur: Optional[psycopg.AsyncCursor[dict
                 )
                 store_plaintext_to_register(value.plaintext, c.destination, registers)
 
-            elif isinstance(c, GetDynamicCommand | GetOrUseDynamicCommand):
+            elif type(c) is GetDynamicCommand or type(c) is GetOrUseDynamicCommand:
                 program_id, mapping = await resolve_dynamic_program_mapping(list(c.operands[:3]), registers, finalize_state, db, program)
                 mapping_id = load_mapping_cache_id(program_id, mapping)
                 key = await load_plaintext_from_operand(c.operands[3], registers, finalize_state, db, program)
@@ -387,7 +387,7 @@ async def _execute_commands(db: Database, cur: Optional[psycopg.AsyncCursor[dict
 
                 if not allow_state_change and key_id in local_mapping_cache[mapping_id]:
                     if local_mapping_cache[mapping_id][key_id]["value"] is None:
-                        if isinstance(c, GetDynamicCommand):
+                        if type(c) is GetDynamicCommand:
                             raise ExecuteError(f"key {key} not found in mapping {program_id}/{mapping}", None, disasm_command(c), transition_index, str(program.id), str(function_name))
                         default = await load_plaintext_from_operand(c.operands[4], registers, finalize_state, db, program)
                         value = PlaintextValue(plaintext=default)
@@ -396,13 +396,13 @@ async def _execute_commands(db: Database, cur: Optional[psycopg.AsyncCursor[dict
                 else:
                     data = await mapping_cache[mapping_id][key_id]
                     if data is None:
-                        if isinstance(c, GetDynamicCommand):
+                        if type(c) is GetDynamicCommand:
                             raise ExecuteError(f"key {key} not found in mapping {program_id}/{mapping}", None, disasm_command(c), transition_index, str(program.id), str(function_name))
                         default = await load_plaintext_from_operand(c.operands[4], registers, finalize_state, db, program)
                         value = PlaintextValue(plaintext=default)
                     else:
                         value = data["value"]
-                if not isinstance(value, PlaintextValue):
+                if type(value) is not PlaintextValue:
                     raise TypeError("invalid value type")
                 store_plaintext_to_register(value.plaintext, c.destination, registers)
 
@@ -432,7 +432,7 @@ async def _invoke_view(call: CallInstruction, db: Database, cur: Optional[psycop
     # program, locator = a view in an imported program. The view is a read-only leaf - it cannot
     # call, write, await, or use rand - so it emits no finalize operations and never re-enters here.
     operator = call.operator
-    if isinstance(operator, LocatorCallOperator):
+    if type(operator) is LocatorCallOperator:
         callee_id = operator.locator.id
         view_name = operator.locator.resource
         latest_edition = await db.get_program_latest_edition(str(callee_id))
@@ -441,7 +441,7 @@ async def _invoke_view(call: CallInstruction, db: Database, cur: Optional[psycop
         callee_program = await get_program(db, str(callee_id), latest_edition)
         if callee_program is None:
             raise RuntimeError("program not found")
-    elif isinstance(operator, ResourceCallOperator):
+    elif type(operator) is ResourceCallOperator:
         callee_id = program.id
         view_name = operator.resource
         callee_program = program
@@ -457,7 +457,7 @@ async def _invoke_view(call: CallInstruction, db: Database, cur: Optional[psycop
     view_registers = Registers()
     for view_input, operand in zip(view.inputs, call.operands):
         input_register = view_input.register
-        if not isinstance(input_register, LocatorRegister):
+        if type(input_register) is not LocatorRegister:
             raise TypeError("invalid view input register type")
         input_plaintext = await load_plaintext_from_operand(operand, caller_registers, finalize_state, db, program)
         view_registers[int(input_register.locator)] = PlaintextValue(plaintext=input_plaintext)

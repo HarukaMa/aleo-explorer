@@ -1,6 +1,7 @@
 import asyncio
 import os
 import random
+import struct
 import time
 from io import BytesIO
 from typing import Optional, Any, cast
@@ -11,8 +12,36 @@ import requests
 
 from aleo_types import ChallengeRequest, NodeType, u16, u64, Frame, Message, ChallengeResponse, \
     PeerRequest, Ping, PeerResponse, Pong, bool_, BlockLocators, Address, Signature, Option, Data, Vec, FixedSize, u8, \
-    u32, Disconnect
+    u32, Disconnect, BlockHash
 from . import Network
+
+
+_locator_size = 4 + BlockHash.size
+
+
+def parse_ping(frame: bytes) -> tuple[NodeType, int | None]:
+    # dispatch_frame already checked the two-byte tag.
+    _, node, marker = struct.unpack_from("<IBB", frame, 2)
+    node_type = NodeType(node)
+    if marker == 0:
+        if len(frame) != 8:
+            raise ValueError("trailing ping data")
+        return node_type, None
+    if marker not in (1, 2):
+        raise ValueError("invalid block locators marker")
+
+    recents, = struct.unpack_from("<I", frame, 8)
+    checkpoints_offset = 12 + recents * _locator_size
+    checkpoints, = struct.unpack_from("<I", frame, checkpoints_offset)
+    trailer_size = 4 if marker == 2 else 0
+    end = checkpoints_offset + 4 + checkpoints * _locator_size + trailer_size
+    if end > len(frame):
+        raise struct.error("truncated ping")
+    if end != len(frame):
+        raise ValueError("trailing ping data")
+
+    height = max(struct.unpack_from("<I", frame, offset)[0] for offset in range(12, checkpoints_offset, _locator_size))
+    return node_type, height
 
 
 class LightNodeState:
@@ -212,7 +241,6 @@ class LightNode:
     __handled_message_types = (
         Message.Type.ChallengeRequest,
         Message.Type.ChallengeResponse,
-        Message.Type.Ping,
         Message.Type.PeerResponse,
         Message.Type.Disconnect,
     )
@@ -223,6 +251,12 @@ class LightNode:
         try:
             message_type = Message.Type(int.from_bytes(frame[:2], "little"))
         except ValueError:
+            return
+        if message_type is Message.Type.Ping:
+            node_type, height = parse_ping(frame)
+            self.state.node_ping(self.ip, self.port, node_type, height)
+            await self.send_message(Pong(is_fork=Option[bool_](None)))
+            await self.send_message(PeerRequest())
             return
         if message_type not in self.__handled_message_types:
             return
@@ -269,22 +303,6 @@ class LightNode:
                 await self.send_ping()
                 self.ping_task = asyncio.create_task(self.ping_task_func())
                 self.log(f"connection from {self.ip}:{self.port} established")
-
-        elif isinstance(frame.message, Ping):
-            msg = frame.message
-            locators = msg.block_locators.value
-            if locators is not None:
-                height = max(locators.recents.keys())
-            else:
-                height = None
-            self.state.node_ping(self.ip, self.port, msg.node_type, height)
-            # print(f"Peer {self.ip}:{self.port} is at block {height} (type = {msg.node_type})")
-
-            pong = Pong(
-                is_fork=Option[bool_](None),
-            )
-            await self.send_message(pong)
-            await self.send_message(PeerRequest())
 
         # case Message.Type.Pong:
         #     msg: Pong = frame.message

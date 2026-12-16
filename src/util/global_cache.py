@@ -1,5 +1,3 @@
-import asyncio
-from asyncio import Future as AFuture
 from collections import defaultdict
 from copy import deepcopy
 
@@ -30,26 +28,19 @@ class MappingCacheMapping:
         self.mapping_id = mapping_id
         self.mapping_data: CacheMappingDict = {}
 
-    async def async_getitem(self, future: AFuture[CacheMappingContent | None], key_id: Field) -> CacheMappingContent | None:
+    async def __getitem__(self, key_id: Field) -> CacheMappingContent | None:
         try:
-            future.set_result(self.mapping_data[key_id])
+            return self.mapping_data[key_id]
         except KeyError:
             data = await self.db.get_mapping_cache_key_value(str(self.mapping_id), str(key_id))
             if data is None:
                 self.mapping_data[key_id] = None
-                future.set_result(None)
-                return
+                return None
             self.mapping_data[key_id] = {
                 "key": Plaintext.load(BytesIO(data["key"])),
                 "value": Value.load(BytesIO(data["value"]))
             }
-            future.set_result(self.mapping_data[key_id])
-
-    def __getitem__(self, key_id: Field):
-        loop = asyncio.get_event_loop()
-        future: AFuture[CacheMappingContent | None] = loop.create_future()
-        loop.create_task(self.async_getitem(future, key_id))
-        return future
+            return self.mapping_data[key_id]
 
     def __setitem__(self, key_id: Field, value: CacheMappingContent | None):
         self.mapping_data[key_id] = value
@@ -103,13 +94,6 @@ class MappingCache:
         except KeyError:
             if self.db is None:
                 raise ValueError("database is not set up for mapping cache")
-            # try:
-            #     loop = asyncio.get_running_loop()
-            # except RuntimeError:
-            #     raise RuntimeError("mapping cache must be initialized in an async context")
-            # result = loop.run_until_complete(self.db.mapping_id_exists(str(mapping_id)))
-            # if not result:
-            #     raise KeyError(f"mapping not found: {mapping_id}")
             self.mapping_data[mapping_id] = MappingCacheMapping(self.db, mapping_id)
             return self.mapping_data[mapping_id]
 

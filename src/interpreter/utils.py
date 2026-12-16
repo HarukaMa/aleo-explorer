@@ -6,12 +6,15 @@ from db import Database
 from node import Network
 from .environment import Registers
 
+# These exports are missing from the extension's type stubs.
+_aleo_g_powers: Callable[[], tuple[bytes, ...]] = vars(aleo_explorer_rust)["aleo_g_powers"]
+_component_to_string: Callable[[bytes, str], str] = vars(aleo_explorer_rust)["component_to_string"]
 _g_powers_cache: list[Group] | None = None
 
 def _get_g_powers() -> list[Group]:
     global _g_powers_cache
     if _g_powers_cache is None:
-        _g_powers_cache = [Group.load(BytesIO(b)) for b in aleo_explorer_rust.aleo_g_powers()]
+        _g_powers_cache = [Group.load(BytesIO(b)) for b in _aleo_g_powers()]
     return _g_powers_cache
 
 
@@ -34,44 +37,44 @@ class FinalizeState:
             raise RuntimeError("invalid random seed length")
 
 async def load_plaintext_from_operand(operand: Operand, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program) -> Plaintext:
-    if isinstance(operand, LiteralOperand):
+    if type(operand) is LiteralOperand:
         return LiteralPlaintext(literal=operand.literal)
-    elif isinstance(operand, RegisterOperand):
+    elif type(operand) is RegisterOperand:
         register = operand.register
-        if isinstance(register, LocatorRegister):
+        if type(register) is LocatorRegister:
             value = registers[int(register.locator)]
-            if not isinstance(value, PlaintextValue):
+            if type(value) is not PlaintextValue:
                 raise TypeError("register is not plaintext")
             return value.plaintext
-        elif isinstance(register, AccessRegister):
+        elif type(register) is AccessRegister:
             value = registers[int(register.locator)]
-            if isinstance(value, PlaintextValue):
+            if type(value) is PlaintextValue:
                 plaintext = value.plaintext
                 for access in register.accesses:
-                    if isinstance(access, MemberAccess):
-                        if not isinstance(plaintext, StructPlaintext):
+                    if type(access) is MemberAccess:
+                        if type(plaintext) is not StructPlaintext:
                             raise TypeError("register is not struct")
                         plaintext = plaintext.get_member(access.identifier)
-                    elif isinstance(access, IndexAccess):
-                        if not isinstance(plaintext, ArrayPlaintext):
+                    elif type(access) is IndexAccess:
+                        if type(plaintext) is not ArrayPlaintext:
                             raise TypeError("register is not array")
                         plaintext = plaintext[access.index]
                 return plaintext
-            elif isinstance(value, FutureValue):
+            elif type(value) is FutureValue:
                 next_value: Plaintext | Future = value.future
                 for access in register.accesses:
-                    if isinstance(access, MemberAccess):
-                        if not isinstance(next_value, StructPlaintext):
+                    if type(access) is MemberAccess:
+                        if type(next_value) is not StructPlaintext:
                             raise TypeError("register is not struct")
                         next_value = next_value.get_member(access.identifier)
-                    elif isinstance(access, IndexAccess):
-                        if isinstance(next_value, Future):
+                    elif type(access) is IndexAccess:
+                        if type(next_value) is Future:
                             argument = next_value.arguments[access.index]
-                            if isinstance(argument, FutureArgument):
+                            if type(argument) is FutureArgument:
                                 next_value = argument.future
-                            elif isinstance(argument, PlaintextArgument):
+                            elif type(argument) is PlaintextArgument:
                                 next_value = argument.plaintext
-                        if isinstance(next_value, ArrayPlaintext):
+                        if type(next_value) is ArrayPlaintext:
                             next_value = next_value[access.index]
                 if not isinstance(next_value, Plaintext):
                     raise TypeError("register is not plaintext")
@@ -80,28 +83,28 @@ async def load_plaintext_from_operand(operand: Operand, registers: Registers, fi
                 raise NotImplementedError
         else:
             raise NotImplementedError
-    elif isinstance(operand, BlockHeightOperand):
+    elif type(operand) is BlockHeightOperand:
         return LiteralPlaintext(
             literal=Literal(
                 type_=Literal.Type.U32,
                 primitive=finalize_state.block_height
             )
         )
-    elif isinstance(operand, ProgramIDOperand):
+    elif type(operand) is ProgramIDOperand:
         return LiteralPlaintext(
             literal=Literal(
                 type_=Literal.Type.Address,
                 primitive=Address.loads(aleo_explorer_rust.program_id_to_address(str(operand.program_id)))
             )
         )
-    elif isinstance(operand, NetworkIDOperand):
+    elif type(operand) is NetworkIDOperand:
         return LiteralPlaintext(
             literal=Literal(
                 type_=Literal.Type.U16,
                 primitive=Network.network_id
             )
         )
-    elif isinstance(operand, ChecksumOperand):
+    elif type(operand) is ChecksumOperand:
         if operand.program_id.value is not None:
             program_id = str(operand.program_id.value)
             latest_edition = await db.get_program_latest_edition(program_id)
@@ -124,7 +127,7 @@ async def load_plaintext_from_operand(operand: Operand, registers: Registers, fi
                 ) for i in range(32)
             ])
         )
-    elif isinstance(operand, ComponentChecksumOperand):
+    elif type(operand) is ComponentChecksumOperand:
         if operand.program_id.value is not None:
             program_id = str(operand.program_id.value)
             latest_edition = await db.get_program_latest_edition(program_id)
@@ -135,7 +138,7 @@ async def load_plaintext_from_operand(operand: Operand, registers: Registers, fi
                 raise RuntimeError("program not found")
         else:
             program_bytes = program.dump()
-        component_string = aleo_explorer_rust.component_to_string(program_bytes, str(operand.name))
+        component_string = _component_to_string(program_bytes, str(operand.name))
         checksum = sha3_256(component_string.encode("utf-8")).digest()
         return ArrayPlaintext(
             elements=Vec[Plaintext, u32]([
@@ -147,7 +150,7 @@ async def load_plaintext_from_operand(operand: Operand, registers: Registers, fi
                 ) for i in range(32)
             ])
         )
-    elif isinstance(operand, EditionOperand):
+    elif type(operand) is EditionOperand:
         if operand.program_id.value is not None:
             program_id = str(operand.program_id.value)
             current_edition = await db.get_program_latest_edition(program_id)
@@ -166,7 +169,7 @@ async def load_plaintext_from_operand(operand: Operand, registers: Registers, fi
                 primitive=u16(current_edition)
             )
         )
-    elif isinstance(operand, ProgramOwnerOperand):
+    elif type(operand) is ProgramOwnerOperand:
         if operand.program_id.value is not None:
             program_id = str(operand.program_id.value)
             latest_edition = await db.get_program_latest_edition(program_id)
@@ -193,14 +196,14 @@ async def load_plaintext_from_operand(operand: Operand, registers: Registers, fi
                 primitive=Address.loads(program_owner)
             )
         )
-    elif isinstance(operand, BlockTimestampOperand):
+    elif type(operand) is BlockTimestampOperand:
         return LiteralPlaintext(
             literal=Literal(
                 type_=Literal.Type.I64,
                 primitive=cast(i64, finalize_state.block_timestamp)
             )
         )
-    elif isinstance(operand, AleoGeneratorOperand):
+    elif type(operand) is AleoGeneratorOperand:
         g_powers = _get_g_powers()
         return LiteralPlaintext(
             literal=Literal(
@@ -208,7 +211,7 @@ async def load_plaintext_from_operand(operand: Operand, registers: Registers, fi
                 primitive=g_powers[0]
             )
         )
-    elif isinstance(operand, AleoGeneratorPowersOperand):
+    elif type(operand) is AleoGeneratorPowersOperand:
         g_powers = _get_g_powers()
         if operand.index.value is not None:
             return LiteralPlaintext(
@@ -249,7 +252,7 @@ async def resolve_dynamic_program_mapping(
     program_network_plaintext = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
     mapping_name_plaintext = await load_plaintext_from_operand(operands[2], registers, finalize_state, db, program)
 
-    if not isinstance(program_name_plaintext, LiteralPlaintext) or not isinstance(program_network_plaintext, LiteralPlaintext) or not isinstance(mapping_name_plaintext, LiteralPlaintext):
+    if type(program_name_plaintext) is not LiteralPlaintext or type(program_network_plaintext) is not LiteralPlaintext or type(mapping_name_plaintext) is not LiteralPlaintext:
         raise TypeError("dynamic operands must be literals")
 
     program_name = identifier_from_field(cast(Field, program_name_plaintext.literal.primitive))
@@ -261,21 +264,21 @@ async def resolve_dynamic_program_mapping(
 
 
 def load_future_from_operand(operand: Operand, registers: Registers, finalize_state: FinalizeState) -> Future:
-    if not isinstance(operand, RegisterOperand):
+    if type(operand) is not RegisterOperand:
         raise ValueError("operand is not register")
     register = operand.register
     return load_future_from_register(register, registers, finalize_state)
 
 def load_future_from_register(register: Register, registers: Registers, finalize_state: FinalizeState) -> Future:
-    if not isinstance(register, LocatorRegister):
+    if type(register) is not LocatorRegister:
         raise ValueError("register is not locator")
     value = registers[int(register.locator)]
-    if not isinstance(value, FutureValue):
+    if type(value) is not FutureValue:
         raise TypeError("register is not future")
     return value.future
 
 def store_plaintext_to_register(plaintext: Plaintext, register: Register, registers: Registers):
-    if isinstance(register, LocatorRegister):
+    if type(register) is LocatorRegister:
         registers[int(register.locator)] = PlaintextValue(plaintext=plaintext)
     # elif isinstance(register, AccessRegister):
     #     struct_ = registers[int(register.locator)]

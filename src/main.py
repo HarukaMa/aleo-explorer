@@ -3,13 +3,11 @@ import decimal
 import gc
 import platform
 
-import nest_asyncio
 from dotenv import load_dotenv
 
 from explorer import Explorer
 from util.set_proc_title import set_proc_title, set_thread_title
 
-nest_asyncio.apply()
 load_dotenv()
 
 

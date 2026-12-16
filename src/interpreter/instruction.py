@@ -1,4 +1,7 @@
+from functools import cache
+
 from aleo_explorer_rust import RustExecuteError
+from typing import TYPE_CHECKING
 
 from aleo_types import *
 from db import Database
@@ -12,22 +15,38 @@ HT = HashInstruction.Type
 CmT = CommitInstruction.Type
 CsT = CastType.Type
 
+if TYPE_CHECKING:
+    from typing_extensions import TypeIs
+
+_T = TypeVar("_T")
+
+
+@cache
+def _is_subclass(concrete: type, cls: type) -> bool:
+    return issubclass(concrete, cls)
+
+
+def _is_type(value: object, cls: type[_T]) -> "TypeIs[_T]":
+    # Instruction specializations and method-only traits are determined by the class.
+    return _is_subclass(type(value), cls)
+
+
 async def execute_instruction(instruction: Instruction, program: Program, registers: Registers, finalize_state: FinalizeState,
                         db: Database):
     literals = instruction.literals
-    if isinstance(literals, Literals):
+    if _is_type(literals, Literals):
         num_operands = literals.num_operands
         operands = literals.operands[:num_operands]
         destination = literals.destination
         await literal_ops[instruction.type](operands, destination, registers, finalize_state, db, program)
-    elif isinstance(literals, CastInstruction):
+    elif _is_type(literals, CastInstruction):
         operands = literals.operands
         destination = literals.destination
         cast_type = literals.cast_type
         await cast_op(operands, destination, cast_type, program, registers, finalize_state, db)
-    elif isinstance(literals, CallInstruction):
+    elif type(literals) is CallInstruction:
         raise NotImplementedError
-    elif isinstance(literals, AssertInstruction):
+    elif _is_type(literals, AssertInstruction):
         variant = literals.variant
         if variant == 0:
             await assert_eq(literals.operands, registers, finalize_state, db, program)
@@ -35,25 +54,25 @@ async def execute_instruction(instruction: Instruction, program: Program, regist
             await assert_neq(literals.operands, registers, finalize_state, db, program)
         else:
             raise NotImplementedError
-    elif isinstance(literals, HashInstruction):
+    elif _is_type(literals, HashInstruction):
         type_ = literals.type
         await hash_op(literals.operands, literals.destination, literals.destination_type, registers, finalize_state, type_, db, program)
-    elif isinstance(literals, CommitInstruction):
+    elif _is_type(literals, CommitInstruction):
         type_ = literals.type
         await commit_op(literals.operands, literals.destination, literals.destination_type, registers, finalize_state, type_, db, program)
-    elif isinstance(literals, DeserializeInstruction):
+    elif _is_type(literals, DeserializeInstruction):
         variant = literals.variant
         await deserialize_op(literals.operand, literals.destination, literals.destination_type, registers, finalize_state, variant, db, program)
-    elif isinstance(literals, SerializeInstruction):
+    elif _is_type(literals, SerializeInstruction):
         variant = literals.variant
         await serialize_op(literals.operand, literals.destination, literals.destination_type, registers, finalize_state, variant, db, program)
-    elif isinstance(literals, ECDSAVerifyInstruction):
+    elif _is_type(literals, ECDSAVerifyInstruction):
         variant = literals.variant
         await ecdsa_verify_ops(literals.operands, literals.destination, registers, finalize_state, variant, db, program)
-    elif isinstance(literals, SnarkVerifyInstruction):
+    elif _is_type(literals, SnarkVerifyInstruction):
         variant = literals.variant
         await snark_verify_ops(literals.operands, literals.destination, registers, finalize_state, variant, db, program)
-    elif isinstance(literals, CallDynamicInstruction | GetRecordDynamicInstruction):
+    elif type(literals) is CallDynamicInstruction or type(literals) is GetRecordDynamicInstruction:
         raise NotImplementedError(f"{type(literals).__name__} is not supported in finalize")
     else:
         raise NotImplementedError
@@ -61,9 +80,9 @@ async def execute_instruction(instruction: Instruction, program: Program, regist
 
 async def abs_(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
-    if not isinstance(op, LiteralPlaintext):
+    if type(op) is not LiteralPlaintext:
         raise TypeError("operand must be literal")
-    if not isinstance(op.literal.primitive, Abs):
+    if not _is_type(op.literal.primitive, Abs):
         raise TypeError("operand must be absolute")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -76,9 +95,9 @@ async def abs_(operands: list[Operand], destination: Register, registers: Regist
 
 async def abs_wrapped(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
-    if not isinstance(op, LiteralPlaintext):
+    if type(op) is not LiteralPlaintext:
         raise TypeError("operand must be literal")
-    if not isinstance(op.literal.primitive, AbsWrapped):
+    if not _is_type(op.literal.primitive, AbsWrapped):
         raise TypeError("operand must be absolute")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -92,11 +111,11 @@ async def abs_wrapped(operands: list[Operand], destination: Register, registers:
 async def add(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not (isinstance(op1, LiteralPlaintext) and isinstance(op2, LiteralPlaintext)):
+    if not (type(op1) is LiteralPlaintext and type(op2) is LiteralPlaintext):
         raise TypeError("operands must be literals")
     op1_primitive = op1.literal.primitive
     op2_primitive = op2.literal.primitive
-    if not isinstance(op1_primitive, Add):
+    if not _is_type(op1_primitive, Add):
         raise TypeError("operands must be addable")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -110,9 +129,9 @@ async def add(operands: list[Operand], destination: Register, registers: Registe
 async def add_wrapped(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not (isinstance(op1, LiteralPlaintext) and isinstance(op2, LiteralPlaintext)):
+    if not (type(op1) is LiteralPlaintext and type(op2) is LiteralPlaintext):
         raise TypeError("operands must be literals")
-    if not isinstance(op1.literal.primitive, AddWrapped):
+    if not _is_type(op1.literal.primitive, AddWrapped):
         raise TypeError("operands must be addable")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -126,9 +145,9 @@ async def add_wrapped(operands: list[Operand], destination: Register, registers:
 async def and_(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not (isinstance(op1, LiteralPlaintext) and isinstance(op2, LiteralPlaintext)):
+    if not (type(op1) is LiteralPlaintext and type(op2) is LiteralPlaintext):
         raise TypeError("operands must be literals")
-    if not isinstance(op1.literal.primitive, And):
+    if not _is_type(op1.literal.primitive, And):
         raise TypeError("operands must be andable")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -165,25 +184,25 @@ async def cast_op(operands: list[Operand], destination: Register, cast_type: Cas
                 raise RuntimeError("invalid member name")
             if member_value.type.value != member_type.type.value:
                 raise RuntimeError("invalid member type")
-            if isinstance(member_value, LiteralPlaintext):
+            if type(member_value) is LiteralPlaintext:
                 member_type = cast(LiteralPlaintextType, member_type)
                 # noinspection PyUnresolvedReferences
                 if member_value.literal.type.value != member_type.literal_type.value:
                     raise RuntimeError("invalid member type")
-            elif isinstance(member_value, StructPlaintext):
+            elif type(member_value) is StructPlaintext:
                 member_type = cast(StructPlaintextType, member_type)
                 sub_struct_definition = program.structs[member_type.struct]
                 verify_struct_type(member_value, sub_struct_definition)
 
-    if not isinstance(cast_type, PlaintextCastType):
+    if type(cast_type) is not PlaintextCastType:
         raise NotImplementedError
     plaintext_type = cast_type.plaintext_type
-    if isinstance(plaintext_type, LiteralPlaintextType):
+    if type(plaintext_type) is LiteralPlaintextType:
         plaintext = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
-        if not isinstance(plaintext, LiteralPlaintext):
+        if type(plaintext) is not LiteralPlaintext:
             raise TypeError("operand must be a literal")
         primitive = plaintext.literal.primitive
-        if not isinstance(primitive, Cast):
+        if not _is_type(primitive, Cast):
             raise TypeError("operand must be castable")
         literal_type = plaintext_type.literal_type
         res = LiteralPlaintext(
@@ -193,7 +212,7 @@ async def cast_op(operands: list[Operand], destination: Register, cast_type: Cas
             )
         )
         store_plaintext_to_register(res, destination, registers)
-    elif isinstance(plaintext_type, StructPlaintextType):
+    elif type(plaintext_type) is StructPlaintextType:
         struct_identifier = plaintext_type.struct
         struct_definition = program.structs[struct_identifier]
         if len(struct_definition.members) != len(operands):
@@ -205,7 +224,7 @@ async def cast_op(operands: list[Operand], destination: Register, cast_type: Cas
         struct_plaintext = StructPlaintext(members=Vec[Tuple[Identifier, Plaintext], u8](members))
         verify_struct_type(struct_plaintext, struct_definition)
         store_plaintext_to_register(struct_plaintext, destination, registers)
-    elif isinstance(plaintext_type, ExternalStructPlaintextType):
+    elif type(plaintext_type) is ExternalStructPlaintextType:
         external_program_id = str(plaintext_type.locator.id)
         latest_edition = await db.get_program_latest_edition(external_program_id)
         if latest_edition is None:
@@ -223,7 +242,7 @@ async def cast_op(operands: list[Operand], destination: Register, cast_type: Cas
             members.append(Tuple[Identifier, Plaintext]((name, await load_plaintext_from_operand(operands[i], registers, finalize_state, db, program))))
         struct_plaintext = StructPlaintext(members=Vec[Tuple[Identifier, Plaintext], u8](members))
         store_plaintext_to_register(struct_plaintext, destination, registers)
-    elif isinstance(plaintext_type, ArrayPlaintextType):
+    elif type(plaintext_type) is ArrayPlaintextType:
         array: list[Plaintext] = []
         for operand in operands:
             array.append(await load_plaintext_from_operand(operand, registers, finalize_state, db, program))
@@ -231,10 +250,10 @@ async def cast_op(operands: list[Operand], destination: Register, cast_type: Cas
     else:
         raise NotImplementedError
 
-async def commit_op(operands: tuple[Operand, Operand], destination: Register, destination_type: LiteralType, registers: Registers, finalize_state: FinalizeState, commit_type: CmT, db: Database, program: Program):
+async def commit_op(operands: tuple[Operand, Operand], destination: Register, destination_type: LiteralType, registers: Registers, finalize_state: FinalizeState, commit_type: int, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not isinstance(op2, LiteralPlaintext):
+    if type(op2) is not LiteralPlaintext:
         raise TypeError("operand must be literal")
     if op2.literal.type != Literal.Type.Scalar:
         raise TypeError("invalid operand types")
@@ -252,7 +271,7 @@ async def commit_op(operands: tuple[Operand, Operand], destination: Register, de
 async def deserialize_op(operand: Operand, destination: Register, destination_type: PlaintextType, registers: Registers, finalize_state: FinalizeState, variant: int, db: Database, program: Program):
     op = await load_plaintext_from_operand(operand, registers, finalize_state, db, program)
 
-    imported_programs = []
+    imported_programs: list[bytes] = []
     for imp in program.imports:
         program_id = str(imp.program_id)
         edition = await db.get_program_latest_edition(program_id)
@@ -270,9 +289,9 @@ async def deserialize_op(operand: Operand, destination: Register, destination_ty
 async def div(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not (isinstance(op1, LiteralPlaintext) and isinstance(op2, LiteralPlaintext)):
+    if not (type(op1) is LiteralPlaintext and type(op2) is LiteralPlaintext):
         raise TypeError("operands must be literals")
-    if not isinstance(op1.literal.primitive, Div):
+    if not _is_type(op1.literal.primitive, Div):
         raise TypeError("operands must be divs")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -286,9 +305,9 @@ async def div(operands: list[Operand], destination: Register, registers: Registe
 async def div_wrapped(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not (isinstance(op1, LiteralPlaintext) and isinstance(op2, LiteralPlaintext)):
+    if not (type(op1) is LiteralPlaintext and type(op2) is LiteralPlaintext):
         raise TypeError("operands must be literals")
-    if not isinstance(op1.literal.primitive, DivWrapped):
+    if not _is_type(op1.literal.primitive, DivWrapped):
         raise TypeError("operands must be dividable")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -301,9 +320,9 @@ async def div_wrapped(operands: list[Operand], destination: Register, registers:
 
 async def double(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
-    if not isinstance(op, LiteralPlaintext):
+    if type(op) is not LiteralPlaintext:
         raise TypeError("operand must be literal")
-    if not isinstance(op.literal.primitive, Double):
+    if not _is_type(op.literal.primitive, Double):
         raise TypeError("operand must be doubleable")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -365,7 +384,7 @@ async def snark_verify_ops(operands: Vec[Operand, FixedSize[4]], destination: Re
 async def greater_than(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not isinstance(op1, LiteralPlaintext) or not isinstance(op2, LiteralPlaintext):
+    if type(op1) is not LiteralPlaintext or type(op2) is not LiteralPlaintext:
         raise TypeError("operands must be literals")
     if op1 > op2:
         res = LiteralPlaintext(
@@ -386,7 +405,7 @@ async def greater_than(operands: list[Operand], destination: Register, registers
 async def greater_than_or_equal(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not isinstance(op1, LiteralPlaintext) or not isinstance(op2, LiteralPlaintext):
+    if type(op1) is not LiteralPlaintext or type(op2) is not LiteralPlaintext:
         raise TypeError("operands must be literals")
     if op1 >= op2:
         res = LiteralPlaintext(
@@ -404,7 +423,7 @@ async def greater_than_or_equal(operands: list[Operand], destination: Register, 
         )
     store_plaintext_to_register(res, destination, registers)
 
-async def hash_op(operands: tuple[Operand, Optional[Operand]], destination: Register, destination_type: PlaintextType, registers: Registers, finalize_state: FinalizeState, hash_type: HT, db: Database, program: Program):
+async def hash_op(operands: tuple[Operand, Optional[Operand]], destination: Register, destination_type: PlaintextType, registers: Registers, finalize_state: FinalizeState, hash_type: int, db: Database, program: Program):
     op = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     res = Plaintext.load(BytesIO(aleo_explorer_rust.hash_ops(PlaintextValue(plaintext=op).dump(), hash_ops[hash_type], destination_type.dump())))
     store_plaintext_to_register(res, destination, registers)
@@ -420,9 +439,9 @@ async def hash_many_psd8(operands: list[Operand], destination: Register, registe
 
 async def inv(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
-    if not isinstance(op, LiteralPlaintext):
+    if type(op) is not LiteralPlaintext:
         raise TypeError("operand must be literal")
-    if not isinstance(op.literal.primitive, Inv):
+    if not _is_type(op.literal.primitive, Inv):
         raise TypeError("operand must be invertible")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -465,7 +484,7 @@ async def is_neq(operands: list[Operand], destination: Register, registers: Regi
 async def less_than(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not (isinstance(op1, LiteralPlaintext) and isinstance(op2, LiteralPlaintext)):
+    if not (type(op1) is LiteralPlaintext and type(op2) is LiteralPlaintext):
         raise TypeError("operands must be literals")
     if op1 < op2:
         res = LiteralPlaintext(
@@ -486,7 +505,7 @@ async def less_than(operands: list[Operand], destination: Register, registers: R
 async def less_than_or_equal(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not (isinstance(op1, LiteralPlaintext) and isinstance(op2, LiteralPlaintext)):
+    if not (type(op1) is LiteralPlaintext and type(op2) is LiteralPlaintext):
         raise TypeError("operands must be literals")
     if op1 <= op2:
         res = LiteralPlaintext(
@@ -506,9 +525,9 @@ async def less_than_or_equal(operands: list[Operand], destination: Register, reg
 async def modulo(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not (isinstance(op1, LiteralPlaintext) and isinstance(op2, LiteralPlaintext)):
+    if not (type(op1) is LiteralPlaintext and type(op2) is LiteralPlaintext):
         raise TypeError("operands must be literals")
-    if not (isinstance(op1.literal.primitive, Mod) and isinstance(op2.literal.primitive, Mod)):
+    if not (_is_type(op1.literal.primitive, Mod) and _is_type(op2.literal.primitive, Mod)):
         raise TypeError("operands must be modulos")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -522,9 +541,9 @@ async def modulo(operands: list[Operand], destination: Register, registers: Regi
 async def mul(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not (isinstance(op1, LiteralPlaintext) and isinstance(op2, LiteralPlaintext)):
+    if not (type(op1) is LiteralPlaintext and type(op2) is LiteralPlaintext):
         raise TypeError("operands must be literals")
-    if not isinstance(op1.literal.primitive, Mul):
+    if not _is_type(op1.literal.primitive, Mul):
         raise TypeError("operands must be multiplicative")
     if (op1.literal.type == Literal.Type.Group and op2.literal.type != Literal.Type.Scalar) or (op1.literal.type == Literal.Type.Scalar and op2.literal.type != Literal.Type.Group):
         raise TypeError("invalid operand types")
@@ -545,9 +564,9 @@ async def mul(operands: list[Operand], destination: Register, registers: Registe
 async def mul_wrapped(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not (isinstance(op1, LiteralPlaintext) and isinstance(op2, LiteralPlaintext)):
+    if not (type(op1) is LiteralPlaintext and type(op2) is LiteralPlaintext):
         raise TypeError("operands must be literals")
-    if not isinstance(op1.literal.primitive, MulWrapped):
+    if not _is_type(op1.literal.primitive, MulWrapped):
         raise TypeError("operands must be multiplicative")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -561,9 +580,9 @@ async def mul_wrapped(operands: list[Operand], destination: Register, registers:
 async def nand(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not isinstance(op1, LiteralPlaintext) or not isinstance(op2, LiteralPlaintext):
+    if type(op1) is not LiteralPlaintext or type(op2) is not LiteralPlaintext:
         raise TypeError("operands must be literals")
-    if not isinstance(op1.literal.primitive, Nand):
+    if not _is_type(op1.literal.primitive, Nand):
         raise TypeError("operands must be nandable")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -576,9 +595,9 @@ async def nand(operands: list[Operand], destination: Register, registers: Regist
 
 async def neg(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
-    if not isinstance(op, LiteralPlaintext):
+    if type(op) is not LiteralPlaintext:
         raise TypeError("operand must be literal")
-    if not isinstance(op.literal.primitive, Neg):
+    if not _is_type(op.literal.primitive, Neg):
         raise TypeError("operand must be negatable")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -592,9 +611,9 @@ async def neg(operands: list[Operand], destination: Register, registers: Registe
 async def nor(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not isinstance(op1, LiteralPlaintext) or not isinstance(op2, LiteralPlaintext):
+    if type(op1) is not LiteralPlaintext or type(op2) is not LiteralPlaintext:
         raise TypeError("operands must be literals")
-    if not isinstance(op1.literal.primitive, Nor):
+    if not _is_type(op1.literal.primitive, Nor):
         raise TypeError("operands must be norable")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -607,9 +626,9 @@ async def nor(operands: list[Operand], destination: Register, registers: Registe
 
 async def not_(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
-    if not isinstance(op, LiteralPlaintext):
+    if type(op) is not LiteralPlaintext:
         raise TypeError("operand must be literal")
-    if not isinstance(op.literal.primitive, Not):
+    if not _is_type(op.literal.primitive, Not):
         raise TypeError("operand must be invertable")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -623,9 +642,9 @@ async def not_(operands: list[Operand], destination: Register, registers: Regist
 async def or_(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not (isinstance(op1, LiteralPlaintext) and isinstance(op2, LiteralPlaintext)):
+    if not (type(op1) is LiteralPlaintext and type(op2) is LiteralPlaintext):
         raise TypeError("operands must be literals")
-    if not isinstance(op1.literal.primitive, Or):
+    if not _is_type(op1.literal.primitive, Or):
         raise TypeError("operands must be bitwise or")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -639,9 +658,9 @@ async def or_(operands: list[Operand], destination: Register, registers: Registe
 async def pow_(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not (isinstance(op1, LiteralPlaintext) and isinstance(op2, LiteralPlaintext)):
+    if not (type(op1) is LiteralPlaintext and type(op2) is LiteralPlaintext):
         raise TypeError("operands must be literals")
-    if not isinstance(op1.literal.primitive, Pow):
+    if not _is_type(op1.literal.primitive, Pow):
         raise TypeError("operands must be exponentiable")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -655,9 +674,9 @@ async def pow_(operands: list[Operand], destination: Register, registers: Regist
 async def pow_wrapped(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not (isinstance(op1, LiteralPlaintext) and isinstance(op2, LiteralPlaintext)):
+    if not (type(op1) is LiteralPlaintext and type(op2) is LiteralPlaintext):
         raise TypeError("operands must be literals")
-    if not isinstance(op1.literal.primitive, PowWrapped):
+    if not _is_type(op1.literal.primitive, PowWrapped):
         raise TypeError("operands must be exponentiable")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -671,9 +690,9 @@ async def pow_wrapped(operands: list[Operand], destination: Register, registers:
 async def rem(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not (isinstance(op1, LiteralPlaintext) and isinstance(op2, LiteralPlaintext)):
+    if not (type(op1) is LiteralPlaintext and type(op2) is LiteralPlaintext):
         raise TypeError("operands must be literals")
-    if not isinstance(op1.literal.primitive, Rem):
+    if not _is_type(op1.literal.primitive, Rem):
         raise TypeError("operands must be remainder")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -687,9 +706,9 @@ async def rem(operands: list[Operand], destination: Register, registers: Registe
 async def rem_wrapped(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not (isinstance(op1, LiteralPlaintext) and isinstance(op2, LiteralPlaintext)):
+    if not (type(op1) is LiteralPlaintext and type(op2) is LiteralPlaintext):
         raise TypeError("operands must be literals")
-    if not isinstance(op1.literal.primitive, RemWrapped):
+    if not _is_type(op1.literal.primitive, RemWrapped):
         raise TypeError("operands must be remainder")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -704,7 +723,7 @@ async def serialize_op(operand: Operand, destination: Register, destination_type
     op = await load_plaintext_from_operand(operand, registers, finalize_state, db, program)
 
     res = Value.load(BytesIO(aleo_explorer_rust.serialize_ops(variant, PlaintextValue(plaintext=op).dump(), destination_type.dump())))
-    if not isinstance(res, PlaintextValue):
+    if type(res) is not PlaintextValue:
         raise TypeError("result should be plaintext value")
 
     store_plaintext_to_register(res.plaintext, destination, registers)
@@ -712,9 +731,9 @@ async def serialize_op(operand: Operand, destination: Register, destination_type
 async def shl(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not (isinstance(op1, LiteralPlaintext) and isinstance(op2, LiteralPlaintext)):
+    if not (type(op1) is LiteralPlaintext and type(op2) is LiteralPlaintext):
         raise TypeError("operands must be literals")
-    if not isinstance(op1.literal.primitive, Shl):
+    if not _is_type(op1.literal.primitive, Shl):
         raise TypeError("operands must be shift left")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -728,9 +747,9 @@ async def shl(operands: list[Operand], destination: Register, registers: Registe
 async def shl_wrapped(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not (isinstance(op1, LiteralPlaintext) and isinstance(op2, LiteralPlaintext)):
+    if not (type(op1) is LiteralPlaintext and type(op2) is LiteralPlaintext):
         raise TypeError("operands must be literals")
-    if not isinstance(op1.literal.primitive, ShlWrapped):
+    if not _is_type(op1.literal.primitive, ShlWrapped):
         raise TypeError("operands must be shift left")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -744,9 +763,9 @@ async def shl_wrapped(operands: list[Operand], destination: Register, registers:
 async def shr(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not (isinstance(op1, LiteralPlaintext) and isinstance(op2, LiteralPlaintext)):
+    if not (type(op1) is LiteralPlaintext and type(op2) is LiteralPlaintext):
         raise TypeError("operands must be literals")
-    if not isinstance(op1.literal.primitive, Shr):
+    if not _is_type(op1.literal.primitive, Shr):
         raise TypeError("operands must be shift right")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -760,9 +779,9 @@ async def shr(operands: list[Operand], destination: Register, registers: Registe
 async def shr_wrapped(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not (isinstance(op1, LiteralPlaintext) and isinstance(op2, LiteralPlaintext)):
+    if not (type(op1) is LiteralPlaintext and type(op2) is LiteralPlaintext):
         raise TypeError("operands must be literals")
-    if not isinstance(op1.literal.primitive, ShrWrapped):
+    if not _is_type(op1.literal.primitive, ShrWrapped):
         raise TypeError("operands must be shift right")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -774,14 +793,14 @@ async def shr_wrapped(operands: list[Operand], destination: Register, registers:
     store_plaintext_to_register(res, destination, registers)
 
 
-async def sign_verify(operands: tuple[Operand, Operand, Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
+async def sign_verify(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     signature = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     address = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
     message = await load_plaintext_from_operand(operands[2], registers, finalize_state, db, program)
 
-    if not isinstance(signature, LiteralPlaintext):
+    if type(signature) is not LiteralPlaintext:
         raise TypeError("signature must be a literal")
-    if not isinstance(address, LiteralPlaintext):
+    if type(address) is not LiteralPlaintext:
         raise TypeError("address must be a literal")
 
     if signature.literal.type != Literal.Type.Signature:
@@ -802,9 +821,9 @@ async def sign_verify(operands: tuple[Operand, Operand, Operand], destination: R
 
 async def square(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
-    if not isinstance(op, LiteralPlaintext):
+    if type(op) is not LiteralPlaintext:
         raise TypeError("operand must be literal")
-    if not isinstance(op.literal.primitive, Square):
+    if not _is_type(op.literal.primitive, Square):
         raise TypeError("operand must be squareable")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -817,9 +836,9 @@ async def square(operands: list[Operand], destination: Register, registers: Regi
 
 async def square_root(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
-    if not isinstance(op, LiteralPlaintext):
+    if type(op) is not LiteralPlaintext:
         raise TypeError("operand must be literal")
-    if not isinstance(op.literal.primitive, Sqrt):
+    if not _is_type(op.literal.primitive, Sqrt):
         raise TypeError("operand must be square rootable")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -833,9 +852,9 @@ async def square_root(operands: list[Operand], destination: Register, registers:
 async def sub(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not (isinstance(op1, LiteralPlaintext) and isinstance(op2, LiteralPlaintext)):
+    if not (type(op1) is LiteralPlaintext and type(op2) is LiteralPlaintext):
         raise TypeError("operands must be literals")
-    if not isinstance(op1.literal.primitive, Sub):
+    if not _is_type(op1.literal.primitive, Sub):
         raise TypeError("operands must be subtractable")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -849,9 +868,9 @@ async def sub(operands: list[Operand], destination: Register, registers: Registe
 async def sub_wrapped(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not (isinstance(op1, LiteralPlaintext) and isinstance(op2, LiteralPlaintext)):
+    if not (type(op1) is LiteralPlaintext and type(op2) is LiteralPlaintext):
         raise TypeError("operands must be literals")
-    if not isinstance(op1.literal.primitive, SubWrapped):
+    if not _is_type(op1.literal.primitive, SubWrapped):
         raise TypeError("operands must be subtractable")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -866,7 +885,7 @@ async def ternary(operands: list[Operand], destination: Register, registers: Reg
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
     op3 = await load_plaintext_from_operand(operands[2], registers, finalize_state, db, program)
-    if not isinstance(op1, LiteralPlaintext):
+    if type(op1) is not LiteralPlaintext:
         raise TypeError("condition must be a literal")
     if op1.literal.type != Literal.Type.Boolean:
         raise TypeError("condition must be a boolean")
@@ -878,9 +897,9 @@ async def ternary(operands: list[Operand], destination: Register, registers: Reg
 async def xor(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
     op2 = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    if not isinstance(op1, LiteralPlaintext) or not isinstance(op2, LiteralPlaintext):
+    if type(op1) is not LiteralPlaintext or type(op2) is not LiteralPlaintext:
         raise TypeError("operands must be literals")
-    if not isinstance(op1.literal.primitive, Xor):
+    if not _is_type(op1.literal.primitive, Xor):
         raise TypeError("operands must be bitwise xor")
     # noinspection PyTypeChecker
     res = LiteralPlaintext(
@@ -934,7 +953,7 @@ literal_ops = {
     IT.Xor: xor,
 }
 
-hash_ops = {
+hash_ops: dict[int, str] = {
     HT.HashBHP256: "bhp256",
     HT.HashBHP512: "bhp512",
     HT.HashBHP768: "bhp768",
@@ -979,7 +998,7 @@ hash_ops = {
     HT.HashSha3_512NativeRaw: "sha3_512_native_raw",
 }
 
-commit_ops = {
+commit_ops: dict[int, str] = {
     CmT.CommitBHP256: "bhp256",
     CmT.CommitBHP512: "bhp512",
     CmT.CommitBHP768: "bhp768",
