@@ -904,6 +904,13 @@ class DatabaseInsert(DatabaseBase):
                 (program_db_id, str(function.name), inputs, input_modes, outputs, output_modes, finalizes)
             )
 
+    @staticmethod
+    def _bonded_state(value: Value) -> tuple[Address, u64]:
+        state = cast(StructPlaintext, cast(PlaintextValue, value).plaintext)
+        validator = cast(LiteralPlaintext, state["validator"])
+        amount = cast(LiteralPlaintext, state["microcredits"])
+        return cast(Address, validator.literal.primitive), cast(u64, amount.literal.primitive)
+
     @profile  # pyright: ignore [reportUntypedFunctionDecorator]
     async def _update_committee_bonded_delegated_map(
         self,
@@ -957,10 +964,26 @@ class DatabaseInsert(DatabaseBase):
             (height, json.dumps(data))
         )
 
-        MappingCache()[bonded_mapping_id].clear()
-        for address, (validator, amount) in stakers.items():
+        # Finalize already persisted its bonded updates and removals. Genesis starts with an empty cache.
+        bonded_cache = MappingCache()[bonded_mapping_id].mapping_data
+        changed_stakers = stakers.copy()
+        for key_id, entry in list(bonded_cache.items()):
+            if entry is None:
+                del bonded_cache[key_id]
+                continue
+            address = cast(Address, cast(LiteralPlaintext, entry["key"]).literal.primitive)
+            if address not in stakers:
+                del bonded_cache[key_id]
+            elif stakers[address] == self._bonded_state(entry["value"]):
+                del changed_stakers[address]
+
+        key_ids: list[str] = []
+        keys: list[bytes] = []
+        values: list[bytes] = []
+        for address, (validator, amount) in changed_stakers.items():
             key = LiteralPlaintext(literal=Literal(type_=Literal.Type.Address, primitive=address))
-            key_id = Field.loads(cached_get_key_id("credits.aleo", "bonded", key.dump()))
+            key_bytes = key.dump()
+            bonded_key_id = cached_get_key_id("credits.aleo", "bonded", key_bytes)
             k = Tuple[Identifier, Plaintext]((
                 Identifier.loads("validator"),
                 LiteralPlaintext(literal=Literal(type_=Literal.Type.Address, primitive=validator))
@@ -974,45 +997,43 @@ class DatabaseInsert(DatabaseBase):
                     members=Vec[Tuple[Identifier, Plaintext], u8]([k, v])
                 )
             )
-            MappingCache()[bonded_mapping_id][key_id] = {
+            bonded_cache[Field.loads(bonded_key_id)] = {
                 "key": key,
                 "value": value,
             }
+            key_ids.append(bonded_key_id)
+            keys.append(key_bytes)
+            values.append(value.dump())
 
-
-        await cur.executemany(
-            "INSERT INTO mapping_bonded_value (key_id, key, value) VALUES (%s, %s, %s) "
-            "ON CONFLICT (key_id) DO UPDATE SET value = EXCLUDED.value",
-            [(str(k), v["key"].dump(), v["value"].dump()) for k, v in MappingCache()[bonded_mapping_id] if v is not None]
-        )
+        if key_ids:
+            await cur.execute(
+                "INSERT INTO mapping_bonded_value (key_id, key, value) "
+                "SELECT * FROM unnest(%s::text[], %s::bytea[], %s::bytea[]) "
+                "ON CONFLICT (key_id) DO UPDATE SET value = EXCLUDED.value "
+                "WHERE mapping_bonded_value.value IS DISTINCT FROM EXCLUDED.value",
+                (key_ids, keys, values)
+            )
         await self._set_db_dirty(False)
 
         MappingCache()[delegated_mapping_id].clear()
         delegated_mapping: dict[str, dict[str, str]] = {}
         for validator, amount in delegated.items():
             key = LiteralPlaintext(literal=Literal(type_=Literal.Type.Address, primitive=validator))
-            key_id = Field.loads(cached_get_key_id("credits.aleo", "delegated", key.dump()))
+            key_bytes = key.dump()
+            delegated_key_id = cached_get_key_id("credits.aleo", "delegated", key_bytes)
             value = PlaintextValue(plaintext=LiteralPlaintext(literal=Literal(type_=Literal.Type.U64, primitive=amount)))
-            delegated_mapping[str(key_id)] = {
-                "key": key.dump().hex(),
+            delegated_mapping[delegated_key_id] = {
+                "key": key_bytes.hex(),
                 "value": value.dump().hex(),
             }
-            MappingCache()[delegated_mapping_id][key_id] = {
+            MappingCache()[delegated_mapping_id][Field.loads(delegated_key_id)] = {
                 "key": key,
                 "value": value,
             }
 
-        data = {}
-        for k, v in MappingCache()[delegated_mapping_id]:
-            if v is None:
-                continue
-            data[cached_get_key_id("credits.aleo", "delegated", v["key"].dump())] = {
-                "key": v["key"].dump().hex(),
-                "value": v["value"].dump().hex()
-            }
         await cur.execute(
             "INSERT INTO mapping_delegated_history (height, content) VALUES (%s, %s) RETURNING id",
-            (height, json.dumps(data))
+            (height, json.dumps(delegated_mapping))
         )
 
     @staticmethod
@@ -1025,11 +1046,17 @@ class DatabaseInsert(DatabaseBase):
         if (res := await cur.fetchone()) is None:
             raise RuntimeError("failed to insert row into database")
         committee_db_id = res["id"]
-        for address, stake, is_open, commission in committee.members:
+        if committee.members:
             await cur.execute(
                 "INSERT INTO committee_history_member (committee_id, address, stake, is_open, commission) "
-                "VALUES (%s, %s, %s, %s, %s)",
-                (committee_db_id, str(address), stake, bool(is_open), commission)
+                "SELECT %s, * FROM unnest(%s::text[], %s::numeric[], %s::boolean[], %s::integer[])",
+                (
+                    committee_db_id,
+                    [str(member[0]) for member in committee.members],
+                    [int(member[1]) for member in committee.members],
+                    [bool(member[2]) for member in committee.members],
+                    [int(member[3]) for member in committee.members],
+                )
             )
 
     @staticmethod
@@ -1362,12 +1389,8 @@ class DatabaseInsert(DatabaseBase):
                         if v is None:
                             continue
                         key = cast(LiteralPlaintext, v["key"])
-                        value = cast(PlaintextValue, v["value"])
                         address = cast(Address, key.literal.primitive)
-                        bond_state = cast(StructPlaintext, value.plaintext)
-                        validator = cast(Address, cast(LiteralPlaintext, bond_state["validator"]).literal.primitive)
-                        amount = cast(u64, cast(LiteralPlaintext, bond_state["microcredits"]).literal.primitive)
-                        stakers[address] = validator, amount
+                        stakers[address] = self._bonded_state(v["value"])
                 else:
                     raise RuntimeError("bonded mapping not found in cache")
 
@@ -1377,11 +1400,13 @@ class DatabaseInsert(DatabaseBase):
                 delegated = self._next_delegated(stakers)
                 committee_members = self._next_committee_members(committee_members, stakers)
 
-                await cur.executemany(
-                    "INSERT INTO address_stake_reward (address, stake_reward) VALUES (%s, %s) "
-                    "ON CONFLICT (address) DO UPDATE SET stake_reward = address_stake_reward.stake_reward + EXCLUDED.stake_reward",
-                    [(str(address), amount) for address, amount in stake_rewards.items()]
-                )
+                if stake_rewards:
+                    await cur.execute(
+                        "INSERT INTO address_stake_reward (address, stake_reward) "
+                        "SELECT * FROM unnest(%s::text[], %s::numeric[]) "
+                        "ON CONFLICT (address) DO UPDATE SET stake_reward = address_stake_reward.stake_reward + EXCLUDED.stake_reward",
+                        ([str(address) for address in stake_rewards], list(stake_rewards.values()))
+                    )
 
                 total_stake_reward = sum(stake_rewards.values())
                 supply_tracker.mint(total_stake_reward)
