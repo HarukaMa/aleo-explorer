@@ -34,7 +34,7 @@ class StringType(Serializable):
     def __str__(self):
         return self.string
 
-class Identifier(Serializable, JSONSerialize):
+class Identifier(Serializable, JSONSerialize, Cast):
 
     def __init__(self, *, value: str):
         self.data = value
@@ -51,6 +51,12 @@ class Identifier(Serializable, JSONSerialize):
     @classmethod
     def loads(cls, data: str):
         return cls(value=data)
+
+    def cast(self, destination_type: Any, *, lossy: bool) -> Any:
+        if not isinstance(destination_type, LiteralType):
+            raise ValueError("invalid type")
+        result = aleo_explorer_rust.cast(f"'{self.data}'", LiteralType.Identifier, destination_type, lossy)
+        return destination_type.primitive_type.load(BytesIO(result))
 
     def json(self, compatible: bool = False) -> JSONType:
         return self.data

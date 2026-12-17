@@ -43,7 +43,8 @@ async def execute_instruction(instruction: Instruction, program: Program, regist
         operands = literals.operands
         destination = literals.destination
         cast_type = literals.cast_type
-        await cast_op(operands, destination, cast_type, program, registers, finalize_state, db)
+        await cast_op(operands, destination, cast_type, program, registers, finalize_state, db,
+                      lossy=instruction.type == IT.CastLossy)
     elif type(literals) is CallInstruction:
         raise NotImplementedError
     elif _is_type(literals, AssertInstruction):
@@ -173,7 +174,8 @@ async def assert_neq(operands: tuple[Operand, Operand], registers: Registers, fi
 async def call_op(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     raise NotImplementedError
 
-async def cast_op(operands: list[Operand], destination: Register, cast_type: CastType, program: Program, registers: Registers, finalize_state: FinalizeState, db: Database):
+async def cast_op(operands: list[Operand], destination: Register, cast_type: CastType, program: Program,
+                  registers: Registers, finalize_state: FinalizeState, db: Database, *, lossy: bool = False):
 
     external_programs: dict[str, Program] = {}
 
@@ -236,7 +238,7 @@ async def cast_op(operands: list[Operand], destination: Register, cast_type: Cas
         res = LiteralPlaintext(
             literal=Literal(
                 type_=Literal.Type(literal_type.value),
-                primitive=primitive.cast(literal_type, lossy=False),
+                primitive=primitive.cast(literal_type, lossy=lossy),
             )
         )
         store_plaintext_to_register(res, destination, registers)
