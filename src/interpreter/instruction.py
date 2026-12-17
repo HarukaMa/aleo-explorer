@@ -175,24 +175,52 @@ async def call_op(operands: list[Operand], destination: Register, registers: Reg
 
 async def cast_op(operands: list[Operand], destination: Register, cast_type: CastType, program: Program, registers: Registers, finalize_state: FinalizeState, db: Database):
 
-    def verify_struct_type(struct_plaintext: StructPlaintext, verify_struct_definition: Struct):
+    external_programs: dict[str, Program] = {}
+
+    async def load_external_struct(locator: Locator) -> tuple[Program, Struct]:
+        external_program_id = str(locator.id)
+        external_program = external_programs.get(external_program_id)
+        if external_program is None:
+            latest_edition = await db.get_program_latest_edition(external_program_id)
+            if latest_edition is None:
+                raise RuntimeError("external program not found")
+            external_program = await get_program(db, external_program_id, latest_edition)
+            if not external_program:
+                raise RuntimeError("external program not found")
+            external_programs[external_program_id] = external_program
+        return external_program, external_program.structs[locator.resource]
+
+    async def verify_plaintext_type(value: Plaintext, expected_type: PlaintextType, owner_program: Program) -> None:
+        if type(expected_type) is LiteralPlaintextType:
+            if type(value) is not LiteralPlaintext or value.literal.type.value != expected_type.literal_type.value:
+                raise RuntimeError("invalid member type")
+        elif type(expected_type) is StructPlaintextType:
+            if type(value) is not StructPlaintext:
+                raise RuntimeError("invalid member type")
+            await verify_struct_type(value, owner_program.structs[expected_type.struct], owner_program)
+        elif type(expected_type) is ExternalStructPlaintextType:
+            if type(value) is not StructPlaintext:
+                raise RuntimeError("invalid member type")
+            external_program, sub_struct_definition = await load_external_struct(expected_type.locator)
+            await verify_struct_type(value, sub_struct_definition, external_program)
+        elif type(expected_type) is ArrayPlaintextType:
+            if type(value) is not ArrayPlaintext:
+                raise RuntimeError("invalid member type")
+            if len(value.elements) != int(expected_type.array_type.length):
+                raise RuntimeError("invalid array length")
+            for element in value.elements:
+                await verify_plaintext_type(element, expected_type.array_type.element_type, owner_program)
+        else:
+            raise RuntimeError("invalid member type")
+
+    async def verify_struct_type(struct_plaintext: StructPlaintext, verify_struct_definition: Struct, owner_program: Program) -> None:
         if len(struct_plaintext.members) != len(verify_struct_definition.members):
             raise RuntimeError("invalid number of members")
         for i, (identifier, member_type) in enumerate(verify_struct_definition.members):
             member_name, member_value = struct_plaintext.members[i]
             if member_name != identifier:
                 raise RuntimeError("invalid member name")
-            if member_value.type.value != member_type.type.value:
-                raise RuntimeError("invalid member type")
-            if type(member_value) is LiteralPlaintext:
-                member_type = cast(LiteralPlaintextType, member_type)
-                # noinspection PyUnresolvedReferences
-                if member_value.literal.type.value != member_type.literal_type.value:
-                    raise RuntimeError("invalid member type")
-            elif type(member_value) is StructPlaintext:
-                member_type = cast(StructPlaintextType, member_type)
-                sub_struct_definition = program.structs[member_type.struct]
-                verify_struct_type(member_value, sub_struct_definition)
+            await verify_plaintext_type(member_value, member_type, owner_program)
 
     if type(cast_type) is not PlaintextCastType:
         raise NotImplementedError
@@ -212,9 +240,12 @@ async def cast_op(operands: list[Operand], destination: Register, cast_type: Cas
             )
         )
         store_plaintext_to_register(res, destination, registers)
-    elif type(plaintext_type) is StructPlaintextType:
-        struct_identifier = plaintext_type.struct
-        struct_definition = program.structs[struct_identifier]
+    elif type(plaintext_type) is StructPlaintextType or type(plaintext_type) is ExternalStructPlaintextType:
+        if isinstance(plaintext_type, StructPlaintextType):
+            owner_program = program
+            struct_definition = program.structs[plaintext_type.struct]
+        else:
+            owner_program, struct_definition = await load_external_struct(plaintext_type.locator)
         if len(struct_definition.members) != len(operands):
             raise RuntimeError("invalid number of operands")
         members: list[Tuple[Identifier, Plaintext]] = []
@@ -222,31 +253,15 @@ async def cast_op(operands: list[Operand], destination: Register, cast_type: Cas
             name: Identifier
             members.append(Tuple[Identifier, Plaintext]((name, await load_plaintext_from_operand(operands[i], registers, finalize_state, db, program))))
         struct_plaintext = StructPlaintext(members=Vec[Tuple[Identifier, Plaintext], u8](members))
-        verify_struct_type(struct_plaintext, struct_definition)
-        store_plaintext_to_register(struct_plaintext, destination, registers)
-    elif type(plaintext_type) is ExternalStructPlaintextType:
-        external_program_id = str(plaintext_type.locator.id)
-        latest_edition = await db.get_program_latest_edition(external_program_id)
-        if latest_edition is None:
-            raise RuntimeError("external program not found")
-        external_program = await get_program(db, external_program_id, latest_edition)
-        if not external_program:
-            raise RuntimeError("external program not found")
-        struct_identifier = plaintext_type.locator.resource
-        struct_definition = external_program.structs[struct_identifier]
-        if len(struct_definition.members) != len(operands):
-            raise RuntimeError("invalid number of operands")
-        members: list[Tuple[Identifier, Plaintext]] = []
-        for i, (name, _) in enumerate(struct_definition.members):
-            name: Identifier
-            members.append(Tuple[Identifier, Plaintext]((name, await load_plaintext_from_operand(operands[i], registers, finalize_state, db, program))))
-        struct_plaintext = StructPlaintext(members=Vec[Tuple[Identifier, Plaintext], u8](members))
+        await verify_struct_type(struct_plaintext, struct_definition, owner_program)
         store_plaintext_to_register(struct_plaintext, destination, registers)
     elif type(plaintext_type) is ArrayPlaintextType:
         array: list[Plaintext] = []
         for operand in operands:
             array.append(await load_plaintext_from_operand(operand, registers, finalize_state, db, program))
-        store_plaintext_to_register(ArrayPlaintext(elements=Vec[Plaintext, u32](array)), destination, registers)
+        array_plaintext = ArrayPlaintext(elements=Vec[Plaintext, u32](array))
+        await verify_plaintext_type(array_plaintext, plaintext_type, program)
+        store_plaintext_to_register(array_plaintext, destination, registers)
     else:
         raise NotImplementedError
 
