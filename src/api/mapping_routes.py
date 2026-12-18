@@ -1,3 +1,4 @@
+import re
 from io import BytesIO
 from typing import cast
 
@@ -5,7 +6,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from aleo_types import Program, Value, LiteralPlaintextType, LiteralPlaintext, \
-    Literal, StructPlaintextType, StructPlaintext, Block
+    Identifier, Literal, StructPlaintextType, StructPlaintext, Block
 from aleo_types.cached import cached_get_key_id
 from api.utils import async_check_sync, use_program_cache, parse_history_params
 from db import Database
@@ -44,9 +45,14 @@ async def mapping_route(request: Request, program_cache: dict[str, dict[int, Pro
     map_key_type = program.mappings[mapping].key.plaintext_type
     if isinstance(map_key_type, LiteralPlaintextType):
         primitive_type = map_key_type.literal_type.primitive_type
+        if primitive_type is Identifier:
+            if key.startswith("'") and key.endswith("'"):
+                key = key[1:-1]
+            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,30}", key):
+                return JSONResponse({"error": "Invalid key"}, status_code=400)
         try:
             key = primitive_type.loads(key)
-        except:
+        except Exception:
             return JSONResponse({"error": "Invalid key"}, status_code=400)
         key = LiteralPlaintext(literal=Literal(type_=Literal.reverse_primitive_type_map[primitive_type], primitive=key))
     elif isinstance(map_key_type, StructPlaintextType):
@@ -59,7 +65,10 @@ async def mapping_route(request: Request, program_cache: dict[str, dict[int, Pro
         key = value
     else:
         return JSONResponse({"error": "Unknown key type"}, status_code=500)
-    key_id = cached_get_key_id(program_id, mapping, key.dump())
+    try:
+        key_id = cached_get_key_id(program_id, mapping, key.dump())
+    except (ValueError, OverflowError):
+        return JSONResponse({"error": "Invalid key"}, status_code=400)
 
 
     if height or time_str:

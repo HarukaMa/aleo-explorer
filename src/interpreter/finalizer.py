@@ -11,8 +11,9 @@ from db import Database
 from disasm.aleo import disasm_instruction, disasm_command
 from util.global_cache import MappingCacheDict, get_program, MappingCache
 from .environment import Registers
-from .instruction import execute_instruction
-from .utils import load_plaintext_from_operand, store_plaintext_to_register, FinalizeState, load_future_from_register, resolve_dynamic_program_mapping
+from .instruction import execute_instruction, verify_plaintext_type
+from .utils import load_plaintext_from_operand, store_plaintext_to_register, FinalizeState, load_future_from_register, \
+    resolve_dynamic_program_mapping, load_active_program
 
 try:
     from line_profiler import profile  # pyright: ignore [reportUnknownVariableType, reportMissingImports]
@@ -56,6 +57,7 @@ async def execute_finalizer(db: Database, cur: Optional[psycopg.AsyncCursor[dict
     registers = Registers()
     registers.owner = deploy_owner
     if function_name == "constructor":
+        registers.is_constructor = True
         finalize = program.constructor.value
         if finalize is None:
             raise ValueError("no constructor on program")
@@ -362,53 +364,61 @@ async def _execute_commands(db: Database, cur: Optional[psycopg.AsyncCursor[dict
                     await execute_finalizer(db, cur, finalize_state, transitions, transition_index_executed, call_program, call_future.function_name, call_inputs, mapping_cache, local_mapping_cache, allow_state_change, dynamic_future_map=dynamic_future_map)
                 )
 
-            elif type(c) is ContainsDynamicCommand:
+            elif isinstance(c, (ContainsDynamicCommand, GetDynamicCommand, GetOrUseDynamicCommand)):
                 program_id, mapping = await resolve_dynamic_program_mapping(list(c.operands[:3]), registers, finalize_state, db, program)
                 mapping_id = load_mapping_cache_id(program_id, mapping)
+                if cur is None:
+                    exists = await db.mapping_id_exists(str(mapping_id))
+                else:
+                    # Include mappings initialized in the current block transaction.
+                    await cur.execute("SELECT 1 FROM mapping WHERE mapping_id = %s", (str(mapping_id),))
+                    exists = await cur.fetchone() is not None
+                if not exists:
+                    raise RustExecuteError(f"Mapping '{program_id}/{mapping}' does not exist")
+
                 key = await load_plaintext_from_operand(c.operands[3], registers, finalize_state, db, program)
+                target = await load_active_program(db, str(program_id), finalize_state)
+                definition = target.mappings.get(mapping)
+                if definition is None or definition.name != mapping:
+                    raise RustExecuteError(f"Mapping '{mapping}' is not defined in '{program_id}'")
+                # snarkVM resolves the mapping's types in the calling stack.
+                external_programs: dict[str, Program] = {}
+                key_type = definition.key.plaintext_type
+                try:
+                    await verify_plaintext_type(key, key_type, program, db, finalize_state, external_programs)
+                except RustExecuteError as e:
+                    raise RustExecuteError(f"Expected the key to be of type '{key_type}', found '{key}'") from e
+                if not isinstance(c, ContainsDynamicCommand):
+                    expected = definition.value.plaintext_type
+                    if c.destination_type.dump() != expected.dump():
+                        raise RustExecuteError(f"Expected destination type '{expected}', found '{c.destination_type}'")
+
                 key_id = Field.loads(cached_get_key_id(str(program_id), str(mapping), key.dump()))
                 if not allow_state_change and key_id in local_mapping_cache[mapping_id]:
-                    contains = local_mapping_cache[mapping_id][key_id]["value"] is not None
+                    stored = local_mapping_cache[mapping_id][key_id]["value"]
                 else:
                     data = await mapping_cache[mapping_id][key_id]
-                    contains = data is not None
-                value = PlaintextValue(
-                    plaintext=LiteralPlaintext(
-                        literal=Literal(type_=Literal.Type.Boolean, primitive=bool_(contains))
-                    )
-                )
-                store_plaintext_to_register(value.plaintext, c.destination, registers)
+                    stored = data["value"] if data is not None else None
 
-            elif type(c) is GetDynamicCommand or type(c) is GetOrUseDynamicCommand:
-                program_id, mapping = await resolve_dynamic_program_mapping(list(c.operands[:3]), registers, finalize_state, db, program)
-                mapping_id = load_mapping_cache_id(program_id, mapping)
-                key = await load_plaintext_from_operand(c.operands[3], registers, finalize_state, db, program)
-                key_id = Field.loads(cached_get_key_id(str(program_id), str(mapping), key.dump()))
-
-                if not allow_state_change and key_id in local_mapping_cache[mapping_id]:
-                    if local_mapping_cache[mapping_id][key_id]["value"] is None:
-                        if type(c) is GetDynamicCommand:
-                            raise ExecuteError(f"key {key} not found in mapping {program_id}/{mapping}", None, disasm_command(c), transition_index, str(program.id), str(function_name))
-                        default = await load_plaintext_from_operand(c.operands[4], registers, finalize_state, db, program)
-                        value = PlaintextValue(plaintext=default)
-                    else:
-                        value = local_mapping_cache[mapping_id][key_id]["value"]
+                if isinstance(c, ContainsDynamicCommand):
+                    result = LiteralPlaintext(literal=Literal(type_=Literal.Type.Boolean, primitive=bool_(stored is not None)))
                 else:
-                    data = await mapping_cache[mapping_id][key_id]
-                    if data is None:
-                        if type(c) is GetDynamicCommand:
-                            raise ExecuteError(f"key {key} not found in mapping {program_id}/{mapping}", None, disasm_command(c), transition_index, str(program.id), str(function_name))
-                        default = await load_plaintext_from_operand(c.operands[4], registers, finalize_state, db, program)
-                        value = PlaintextValue(plaintext=default)
+                    if stored is None:
+                        if isinstance(c, GetDynamicCommand):
+                            raise RustExecuteError(f"Key '{key}' does not exist in mapping '{program_id}/{mapping}'")
+                        result = await load_plaintext_from_operand(c.operands[4], registers, finalize_state, db, program)
+                    elif isinstance(stored, PlaintextValue):
+                        result = stored.plaintext
                     else:
-                        value = data["value"]
-                if type(value) is not PlaintextValue:
-                    raise TypeError("invalid value type")
-                store_plaintext_to_register(value.plaintext, c.destination, registers)
+                        raise RustExecuteError(f"Expected plaintext in mapping '{program_id}/{mapping}'")
+                    await verify_plaintext_type(result, c.destination_type, program, db, finalize_state, external_programs)
+                store_plaintext_to_register(result, c.destination, registers)
 
             else:
                 raise NotImplementedError
 
+        except RustExecuteError as e:
+            raise ExecuteError(str(e), e, disasm_command(c), transition_index, str(program.id), str(function_name)) from e
         except IndexError as e:
             raise ExecuteError(f"r{e} does not exist", e, disasm_command(c), transition_index, str(program.id), str(function_name))
 

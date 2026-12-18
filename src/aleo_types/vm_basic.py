@@ -228,7 +228,6 @@ class Field(Sized, Serializable, JSONSerialize, Double, Sub, Square, Div, Sqrt, 
 
 
 class Group(Sized, Serializable, JSONSerialize, Add, Sub, Mul, Neg, Cast):
-    # This is definitely wrong, but we are not using the internals
 
     size = 32
 
@@ -261,6 +260,19 @@ class Group(Sized, Serializable, JSONSerialize, Add, Sub, Mul, Neg, Cast):
 
     def double(self) -> Group:
         return Group.load(BytesIO(aleo_explorer_rust.group_ops(self, self, "double")))
+
+    def to_x_coordinate(self) -> Field:
+        return Field(self.data)
+
+    def to_y_coordinate(self) -> Field:
+        if self.data == 0:
+            return Field(1)
+        # Recover the signed y from x(2P) = 2xy / (1 + d*x^2*y^2) on Edwards BLS12.
+        x = self.to_x_coordinate()
+        x_squared = x.square()
+        dx_squared = Field(3021) * x_squared
+        y_squared = (Field(1) + x_squared) // (Field(1) - dx_squared)
+        return self.double().to_x_coordinate() * (Field(1) + dx_squared * y_squared) // x.double()
 
     def __sub__(self, other: Self):
         return Group.load(BytesIO(aleo_explorer_rust.group_ops(self, other, "sub")))

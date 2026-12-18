@@ -6,6 +6,7 @@ class Registers:
     def __init__(self):
         self._registers: dict[int, Value] = {}
         self.owner: Address | None = None
+        self.is_constructor = False
 
     def __getitem__(self, index: int):
         if index not in self._registers:

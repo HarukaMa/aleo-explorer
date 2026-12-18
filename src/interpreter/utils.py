@@ -1,9 +1,12 @@
 from hashlib import sha3_256
 from io import BytesIO
 
+from aleo_explorer_rust import RustExecuteError
+
 from aleo_types import *
 from db import Database
 from node import Network
+from util.global_cache import get_program
 from .environment import Registers
 
 # These exports are missing from the extension's type stubs.
@@ -44,7 +47,7 @@ async def load_plaintext_from_operand(operand: Operand, registers: Registers, fi
         if type(register) is LocatorRegister:
             value = registers[int(register.locator)]
             if type(value) is not PlaintextValue:
-                raise TypeError("register is not plaintext")
+                raise RustExecuteError("register is not plaintext")
             return value.plaintext
         elif type(register) is AccessRegister:
             value = registers[int(register.locator)]
@@ -77,7 +80,7 @@ async def load_plaintext_from_operand(operand: Operand, registers: Registers, fi
                         if type(next_value) is ArrayPlaintext:
                             next_value = next_value[access.index]
                 if not isinstance(next_value, Plaintext):
-                    raise TypeError("register is not plaintext")
+                    raise RustExecuteError("register is not plaintext")
                 return next_value
             else:
                 raise NotImplementedError
@@ -151,18 +154,16 @@ async def load_plaintext_from_operand(operand: Operand, registers: Registers, fi
             ])
         )
     elif type(operand) is EditionOperand:
-        if operand.program_id.value is not None:
-            program_id = str(operand.program_id.value)
-            current_edition = await db.get_program_latest_edition(program_id)
-            if current_edition is None:
-                raise RuntimeError("program not found")
+        program_id = str(operand.program_id.value or program.id)
+        if Network.is_builtin_program(program_id):
+            builtin = Network.get_builtin_program_at(program_id, int(finalize_state.block_height))
+            current_edition = builtin[1] if builtin else None
         else:
-            program_id = str(program.id)
-            latest_edition = await db.get_program_latest_edition(program_id)
-            if latest_edition is None:
-                current_edition = 0
-            else:
-                current_edition = latest_edition + 1
+            current_edition = await db.get_program_latest_edition(program_id)
+        if operand.program_id.value is None and registers.is_constructor:
+            current_edition = 0 if current_edition is None else current_edition + 1
+        if current_edition is None:
+            raise RustExecuteError(f"program {program_id} not found")
         return LiteralPlaintext(
             literal=Literal(
                 type_=Literal.Type.U16,
@@ -234,12 +235,39 @@ async def load_plaintext_from_operand(operand: Operand, registers: Registers, fi
     else:
         raise NotImplementedError
 
+async def load_active_program(db: Database, program_id: str, finalize_state: FinalizeState) -> Program:
+    if Network.is_builtin_program(program_id):
+        builtin = Network.get_builtin_program_at(program_id, int(finalize_state.block_height))
+        program = builtin[0] if builtin else None
+    else:
+        edition = await db.get_program_latest_edition(program_id)
+        program = await get_program(db, program_id, edition) if edition is not None else None
+    if program is None:
+        raise RustExecuteError(f"External stack for '{program_id}' does not exist")
+    return program
+
+
+_literal_names = frozenset(str(t) for t in LiteralType)
+
+
+def _dynamic_identifier(name: str) -> Identifier:
+    if not name or not name[0].isascii() or not name[0].isalpha():
+        raise RustExecuteError("Identifier must start with an ASCII letter")
+    if not name.isascii() or not name.replace("_", "").isalnum():
+        raise RustExecuteError(f"Identifier '{name}' must consist of letters, digits, and underscores")
+    if len(name) > 31:
+        raise RustExecuteError("Identifier exceeds 31 bytes")
+    if name in _literal_names:
+        raise RustExecuteError(f"Identifier '{name}' is a reserved literal type")
+    return Identifier(value=name)
+
+
 def identifier_from_field(field: Field) -> Identifier:
-    """Decode a field element to an Identifier (reverse of Identifier::to_field)."""
-    name_bytes = field.dump().partition(b"\x00")[0]
-    if len(name_bytes) == 0:
-        raise ValueError("empty identifier")
-    return Identifier(value=name_bytes.decode("ascii"))
+    try:
+        name = field.dump().partition(b"\x00")[0].decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise RustExecuteError("Invalid UTF-8 in identifier") from e
+    return _dynamic_identifier(name)
 
 
 async def resolve_dynamic_program_mapping(
@@ -251,16 +279,19 @@ async def resolve_dynamic_program_mapping(
         if type(plaintext) is LiteralPlaintext:
             primitive = plaintext.literal.primitive
             if type(primitive) is Identifier:
-                return primitive
+                return _dynamic_identifier(primitive.data)
             if type(primitive) is Field:
                 return identifier_from_field(primitive)
-        raise TypeError("dynamic mapping operands must be field or identifier literals")
+        raise RustExecuteError("dynamic mapping operands must be field or identifier literals")
 
     program_name = await load_identifier(operands[0])
     program_network = await load_identifier(operands[1])
-    mapping_name = await load_identifier(operands[2])
-
+    if not program_name.data.islower():
+        raise RustExecuteError(f"Program name is invalid: {program_name}")
+    if program_network != "aleo":
+        raise RustExecuteError(f"Program network is invalid: {program_network}")
     program_id = ProgramID(name=program_name, network=program_network)
+    mapping_name = await load_identifier(operands[2])
     return program_id, mapping_name
 
 

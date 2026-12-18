@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 from aleo_types import *
 from db import Database
 from interpreter.environment import Registers
-from interpreter.utils import load_plaintext_from_operand, store_plaintext_to_register, FinalizeState
+from interpreter.utils import load_active_program, load_plaintext_from_operand, store_plaintext_to_register, FinalizeState
 from node import Network
 from util.global_cache import get_program
 
@@ -174,66 +174,79 @@ async def assert_neq(operands: tuple[Operand, Operand], registers: Registers, fi
 async def call_op(operands: list[Operand], destination: Register, registers: Registers, finalize_state: FinalizeState, db: Database, program: Program):
     raise NotImplementedError
 
+async def _resolve_struct(expected: StructPlaintextType | ExternalStructPlaintextType, owner: Program,
+                          db: Database, state: FinalizeState, external_programs: dict[str, Program]) -> tuple[Program, Struct]:
+    if isinstance(expected, ExternalStructPlaintextType):
+        locator = expected.locator
+        pid = str(locator.id)
+        if locator.id == owner.id or not any(imp.program_id == locator.id for imp in owner.imports):
+            raise RustExecuteError(f"External program '{pid}' is not imported")
+        if pid not in external_programs:
+            external_programs[pid] = await load_active_program(db, pid, state)
+        owner = external_programs[pid]
+        name = locator.resource
+    else:
+        name = expected.struct
+    definition = owner.structs.get(name)
+    if definition is None or definition.name != name:
+        raise RustExecuteError(f"Struct '{name}' is not defined in '{owner.id}'")
+    return owner, definition
+
+
+async def verify_plaintext_type(value: Plaintext, expected: PlaintextType, owner: Program, db: Database,
+                                state: FinalizeState, external_programs: dict[str, Program], depth: int = 0) -> None:
+    if depth > 32:
+        raise RustExecuteError("Plaintext exceeded maximum depth of 32")
+    if isinstance(expected, LiteralPlaintextType):
+        if type(value) is not LiteralPlaintext or value.literal.type.value != expected.literal_type.value:
+            raise RustExecuteError(f"Expected '{expected}', found '{value}'")
+    elif isinstance(expected, (StructPlaintextType, ExternalStructPlaintextType)):
+        owner, definition = await _resolve_struct(expected, owner, db, state, external_programs)
+        if type(value) is not StructPlaintext or not 1 <= len(value.members) <= 32 or len(value.members) != len(definition.members):
+            raise RustExecuteError(f"Expected '{expected}', found '{value}'")
+        for i, (name, member_type) in enumerate(definition.members):
+            member_name, member_value = value.members[i]
+            if member_name != name:
+                raise RustExecuteError(f"Expected member '{name}', found '{member_name}'")
+            await verify_plaintext_type(member_value, member_type, owner, db, state, external_programs, depth + 1)
+    elif isinstance(expected, ArrayPlaintextType):
+        if type(value) is not ArrayPlaintext or len(value.elements) != int(expected.array_type.length):
+            raise RustExecuteError(f"Expected '{expected}', found '{value}'")
+        for element in value.elements:
+            await verify_plaintext_type(element, expected.array_type.element_type, owner, db, state, external_programs, depth + 1)
+    else:
+        raise RustExecuteError("invalid plaintext type")
+
+
 async def cast_op(operands: list[Operand], destination: Register, cast_type: CastType, program: Program,
                   registers: Registers, finalize_state: FinalizeState, db: Database, *, lossy: bool = False):
-
-    external_programs: dict[str, Program] = {}
-
-    async def load_external_struct(locator: Locator) -> tuple[Program, Struct]:
-        external_program_id = str(locator.id)
-        external_program = external_programs.get(external_program_id)
-        if external_program is None:
-            latest_edition = await db.get_program_latest_edition(external_program_id)
-            if latest_edition is None:
-                raise RuntimeError("external program not found")
-            external_program = await get_program(db, external_program_id, latest_edition)
-            if not external_program:
-                raise RuntimeError("external program not found")
-            external_programs[external_program_id] = external_program
-        return external_program, external_program.structs[locator.resource]
-
-    async def verify_plaintext_type(value: Plaintext, expected_type: PlaintextType, owner_program: Program) -> None:
-        if type(expected_type) is LiteralPlaintextType:
-            if type(value) is not LiteralPlaintext or value.literal.type.value != expected_type.literal_type.value:
-                raise RuntimeError("invalid member type")
-        elif type(expected_type) is StructPlaintextType:
-            if type(value) is not StructPlaintext:
-                raise RuntimeError("invalid member type")
-            await verify_struct_type(value, owner_program.structs[expected_type.struct], owner_program)
-        elif type(expected_type) is ExternalStructPlaintextType:
-            if type(value) is not StructPlaintext:
-                raise RuntimeError("invalid member type")
-            external_program, sub_struct_definition = await load_external_struct(expected_type.locator)
-            await verify_struct_type(value, sub_struct_definition, external_program)
-        elif type(expected_type) is ArrayPlaintextType:
-            if type(value) is not ArrayPlaintext:
-                raise RuntimeError("invalid member type")
-            if len(value.elements) != int(expected_type.array_type.length):
-                raise RuntimeError("invalid array length")
-            for element in value.elements:
-                await verify_plaintext_type(element, expected_type.array_type.element_type, owner_program)
-        else:
-            raise RuntimeError("invalid member type")
-
-    async def verify_struct_type(struct_plaintext: StructPlaintext, verify_struct_definition: Struct, owner_program: Program) -> None:
-        if len(struct_plaintext.members) != len(verify_struct_definition.members):
-            raise RuntimeError("invalid number of members")
-        for i, (identifier, member_type) in enumerate(verify_struct_definition.members):
-            member_name, member_value = struct_plaintext.members[i]
-            if member_name != identifier:
-                raise RuntimeError("invalid member name")
-            await verify_plaintext_type(member_value, member_type, owner_program)
-
+    if lossy and (type(cast_type) is not PlaintextCastType or type(cast_type.plaintext_type) is not LiteralPlaintextType):
+        raise RustExecuteError("cast.lossy is only supported for casting to a literal type")
+    inputs = [await load_plaintext_from_operand(op, registers, finalize_state, db, program) for op in operands]
+    if isinstance(cast_type, (GroupXCoordinateCastType, GroupYCoordinateCastType)):
+        if len(inputs) != 1:
+            raise RustExecuteError("Casting to a group coordinate requires exactly 1 operand")
+        plaintext = inputs[0]
+        if type(plaintext) is not LiteralPlaintext or type(plaintext.literal.primitive) is not Group:
+            raise RustExecuteError("Casting to a group coordinate requires a group element")
+        group = plaintext.literal.primitive
+        coordinate = group.to_x_coordinate() if type(cast_type) is GroupXCoordinateCastType else group.to_y_coordinate()
+        res = LiteralPlaintext(literal=Literal(type_=Literal.Type.Field, primitive=coordinate))
+        store_plaintext_to_register(res, destination, registers)
+        return
     if type(cast_type) is not PlaintextCastType:
-        raise NotImplementedError
+        raise RustExecuteError("Cannot cast to a record in a finalize scope")
     plaintext_type = cast_type.plaintext_type
+    external_programs: dict[str, Program] = {}
     if type(plaintext_type) is LiteralPlaintextType:
-        plaintext = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
+        if len(inputs) != 1:
+            raise RustExecuteError("Casting to a literal requires exactly 1 operand")
+        plaintext = inputs[0]
         if type(plaintext) is not LiteralPlaintext:
-            raise TypeError("operand must be a literal")
+            raise RustExecuteError("Casting to a literal requires a literal")
         primitive = plaintext.literal.primitive
         if not _is_type(primitive, Cast):
-            raise TypeError("operand must be castable")
+            raise RustExecuteError(f"Cannot cast a {plaintext.literal.type.name.lower()} literal to another type.")
         literal_type = plaintext_type.literal_type
         res = LiteralPlaintext(
             literal=Literal(
@@ -243,26 +256,24 @@ async def cast_op(operands: list[Operand], destination: Register, cast_type: Cas
         )
         store_plaintext_to_register(res, destination, registers)
     elif type(plaintext_type) is StructPlaintextType or type(plaintext_type) is ExternalStructPlaintextType:
-        if isinstance(plaintext_type, StructPlaintextType):
-            owner_program = program
-            struct_definition = program.structs[plaintext_type.struct]
-        else:
-            owner_program, struct_definition = await load_external_struct(plaintext_type.locator)
-        if len(struct_definition.members) != len(operands):
-            raise RuntimeError("invalid number of operands")
+        if not 1 <= len(inputs) <= 32:
+            raise RustExecuteError("Casting to a struct requires 1 to 32 operands")
+        owner_program, struct_definition = await _resolve_struct(plaintext_type, program, db, finalize_state, external_programs)
+        if len(struct_definition.members) != len(inputs):
+            raise RustExecuteError(f"Casting to '{plaintext_type}' requires {len(struct_definition.members)} operands")
         members: list[Tuple[Identifier, Plaintext]] = []
-        for i, (name, _) in enumerate(struct_definition.members):
-            name: Identifier
-            members.append(Tuple[Identifier, Plaintext]((name, await load_plaintext_from_operand(operands[i], registers, finalize_state, db, program))))
+        for i, (name, member_type) in enumerate(struct_definition.members):
+            await verify_plaintext_type(inputs[i], member_type, owner_program, db, finalize_state, external_programs)
+            members.append(Tuple[Identifier, Plaintext]((name, inputs[i])))
         struct_plaintext = StructPlaintext(members=Vec[Tuple[Identifier, Plaintext], u8](members))
-        await verify_struct_type(struct_plaintext, struct_definition, owner_program)
         store_plaintext_to_register(struct_plaintext, destination, registers)
     elif type(plaintext_type) is ArrayPlaintextType:
-        array: list[Plaintext] = []
-        for operand in operands:
-            array.append(await load_plaintext_from_operand(operand, registers, finalize_state, db, program))
-        array_plaintext = ArrayPlaintext(elements=Vec[Plaintext, u32](array))
-        await verify_plaintext_type(array_plaintext, plaintext_type, program)
+        array_type = plaintext_type.array_type
+        if not inputs or len(inputs) != int(array_type.length):
+            raise RustExecuteError(f"Casting to '{plaintext_type}' requires {array_type.length} operands")
+        for element in inputs:
+            await verify_plaintext_type(element, array_type.element_type, program, db, finalize_state, external_programs)
+        array_plaintext = ArrayPlaintext(elements=Vec[Plaintext, u32](inputs))
         store_plaintext_to_register(array_plaintext, destination, registers)
     else:
         raise NotImplementedError
