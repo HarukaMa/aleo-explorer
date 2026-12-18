@@ -236,9 +236,7 @@ async def load_plaintext_from_operand(operand: Operand, registers: Registers, fi
 
 def identifier_from_field(field: Field) -> Identifier:
     """Decode a field element to an Identifier (reverse of Identifier::to_field)."""
-    field_bytes = field.dump()
-    # Field LE bytes encode the ASCII identifier, terminated by zero bytes
-    name_bytes = field_bytes.rstrip(b"\x00")
+    name_bytes = field.dump().partition(b"\x00")[0]
     if len(name_bytes) == 0:
         raise ValueError("empty identifier")
     return Identifier(value=name_bytes.decode("ascii"))
@@ -248,16 +246,19 @@ async def resolve_dynamic_program_mapping(
     operands: list[Operand], registers: Registers, finalize_state: FinalizeState, db: Database, program: Program
 ) -> tuple[ProgramID, Identifier]:
     """Resolve program_name, program_network, mapping_name operands to (ProgramID, mapping Identifier)."""
-    program_name_plaintext = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)
-    program_network_plaintext = await load_plaintext_from_operand(operands[1], registers, finalize_state, db, program)
-    mapping_name_plaintext = await load_plaintext_from_operand(operands[2], registers, finalize_state, db, program)
+    async def load_identifier(operand: Operand) -> Identifier:
+        plaintext = await load_plaintext_from_operand(operand, registers, finalize_state, db, program)
+        if type(plaintext) is LiteralPlaintext:
+            primitive = plaintext.literal.primitive
+            if type(primitive) is Identifier:
+                return primitive
+            if type(primitive) is Field:
+                return identifier_from_field(primitive)
+        raise TypeError("dynamic mapping operands must be field or identifier literals")
 
-    if type(program_name_plaintext) is not LiteralPlaintext or type(program_network_plaintext) is not LiteralPlaintext or type(mapping_name_plaintext) is not LiteralPlaintext:
-        raise TypeError("dynamic operands must be literals")
-
-    program_name = identifier_from_field(cast(Field, program_name_plaintext.literal.primitive))
-    program_network = identifier_from_field(cast(Field, program_network_plaintext.literal.primitive))
-    mapping_name = identifier_from_field(cast(Field, mapping_name_plaintext.literal.primitive))
+    program_name = await load_identifier(operands[0])
+    program_network = await load_identifier(operands[1])
+    mapping_name = await load_identifier(operands[2])
 
     program_id = ProgramID(name=program_name, network=program_network)
     return program_id, mapping_name
