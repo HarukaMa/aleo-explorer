@@ -30,6 +30,7 @@ class DatabaseMigrate(DatabaseBase):
             (12, self.migration_12_add_solution_puzzle_solution_id_index),
             (13, self.migration_13_add_chm_address_committee_id_index),
             (14, self.migration_14_recalculate_function_call_count_by_edition),
+            (15, self.migration_15_drop_unused_indexes),
         ]
 
         async with self.pool.connection() as conn:
@@ -219,3 +220,11 @@ class DatabaseMigrate(DatabaseBase):
             LEFT JOIN counts c ON c.program_id = target.program_id AND c.function_name = target.name
             WHERE pf.id = target.id
         """, (Network.consensus_v8_height,))
+
+    @staticmethod
+    async def migration_15_drop_unused_indexes(conn: psycopg.AsyncConnection[DictRow]):
+        # content GINs: every snapshot holds nearly every key, so containment never narrows
+        await conn.execute("DROP INDEX IF EXISTS explorer.mapping_delegated_history_content_index")
+        await conn.execute("DROP INDEX IF EXISTS explorer.mapping_committee_history_content_index")
+        # blocks HOT updates on the per-block reward upsert
+        await conn.execute("DROP INDEX IF EXISTS explorer.address_stake_reward_stake_reward_index")
