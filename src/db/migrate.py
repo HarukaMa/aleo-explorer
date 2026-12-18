@@ -31,6 +31,7 @@ class DatabaseMigrate(DatabaseBase):
             (13, self.migration_13_add_chm_address_committee_id_index),
             (14, self.migration_14_recalculate_function_call_count_by_edition),
             (15, self.migration_15_drop_unused_indexes),
+            (16, self.migration_16_add_address_history_address_id_indexes),
         ]
 
         async with self.pool.connection() as conn:
@@ -228,3 +229,18 @@ class DatabaseMigrate(DatabaseBase):
         await conn.execute("DROP INDEX IF EXISTS explorer.mapping_committee_history_content_index")
         # blocks HOT updates on the per-block reward upsert
         await conn.execute("DROP INDEX IF EXISTS explorer.address_stake_reward_stake_reward_index")
+
+    @staticmethod
+    async def migration_16_add_address_history_address_id_indexes(conn: psycopg.AsyncConnection[DictRow]):
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS address_fee_history_address_id_index "
+            "ON explorer.address_fee_history (address, id)"
+        )
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS address_transfer_in_history_address_id_index "
+            "ON explorer.address_transfer_in_history (address, id)"
+        )
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS address_transfer_out_history_address_id_index "
+            "ON explorer.address_transfer_out_history (address, id)"
+        )
