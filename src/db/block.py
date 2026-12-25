@@ -40,61 +40,79 @@ class DatabaseBlock(DatabaseBase):
     @staticmethod
     @profile  # pyright: ignore [reportUntypedFunctionDecorator]
     async def _load_future(conn: psycopg.AsyncConnection[DictRow], transition_output_db_id: Optional[int],
-                           future_argument_db_id: Optional[int]) -> Optional[Future]:
-        async with conn.cursor() as cur:
-            if transition_output_db_id:
-                await cur.execute(
-                    "SELECT id, program_id, function_name FROM future WHERE type = 'Output' AND "
-                    "transition_output_future_id = %s",
-                    (transition_output_db_id,)
-                )
-            elif future_argument_db_id:
-                await cur.execute(
-                    "SELECT id, program_id, function_name FROM future WHERE type = 'Argument' AND "
-                    "future_argument_id = %s",
-                    (future_argument_db_id,)
-                )
+                           future_argument_db_id: Optional[int],
+                           preloaded: Optional[dict[str, Any]] = None) -> Optional[Future]:
+        if preloaded is not None:
+            if transition_output_db_id is not None:
+                future_row = preloaded["futures_output"].get(transition_output_db_id)
+                if future_row is None:
+                    return None
+            elif future_argument_db_id is not None:
+                future_row = preloaded["futures_arg"].get(future_argument_db_id)
+                if future_row is None:
+                    raise RuntimeError("failed to insert row into database")
             else:
                 raise ValueError("transition_output_db_id or future_argument_db_id must be set")
-            if (res := await cur.fetchone()) is None:
+            argument_rows = preloaded["future_arguments"].get(future_row["id"], [])
+        else:
+            async with conn.cursor() as cur:
                 if transition_output_db_id:
-                    return None
-                raise RuntimeError("failed to insert row into database")
-            future_db_id = res["id"]
-            program_id = res["program_id"]
-            function_name = res["function_name"]
-            await cur.execute(
-                "SELECT id, type, data FROM future_argument WHERE future_id = %s ORDER BY id",
-                (future_db_id,)
-            )
-            arguments: list[Argument] = []
-            for res in await cur.fetchall():
-                if res["type"] == "Plaintext":
-                    arguments.append(PlaintextArgument(
-                        plaintext=Plaintext.load(BytesIO(res["data"]))
-                    ))
-                elif res["type"] == "Future":
-                    arguments.append(FutureArgument(
-                        future=await DatabaseBlock._load_future(conn, None, res["id"]) # type: ignore
-                    ))
-                elif res["type"] == "DynamicFuture":
-                    arguments.append(DynamicFutureArgument(
-                        dynamic_future=DynamicFuture.load(BytesIO(res["data"]))
-                    ))
+                    await cur.execute(
+                        "SELECT id, program_id, function_name FROM future WHERE type = 'Output' AND "
+                        "transition_output_future_id = %s",
+                        (transition_output_db_id,)
+                    )
+                elif future_argument_db_id:
+                    await cur.execute(
+                        "SELECT id, program_id, function_name FROM future WHERE type = 'Argument' AND "
+                        "future_argument_id = %s",
+                        (future_argument_db_id,)
+                    )
                 else:
-                    raise NotImplementedError
-            return Future(
-                program_id=ProgramID.loads(program_id),
-                function_name=Identifier.loads(function_name),
-                arguments=Vec[Argument, u8](arguments)
-            )
+                    raise ValueError("transition_output_db_id or future_argument_db_id must be set")
+                if (future_row := await cur.fetchone()) is None:
+                    if transition_output_db_id:
+                        return None
+                    raise RuntimeError("failed to insert row into database")
+                await cur.execute(
+                    "SELECT id, type, data FROM future_argument WHERE future_id = %s ORDER BY id",
+                    (future_row["id"],)
+                )
+                argument_rows = await cur.fetchall()
+        program_id = future_row["program_id"]
+        function_name = future_row["function_name"]
+        arguments: list[Argument] = []
+        for res in argument_rows:
+            if res["type"] == "Plaintext":
+                arguments.append(PlaintextArgument(
+                    plaintext=Plaintext.load(BytesIO(res["data"]))
+                ))
+            elif res["type"] == "Future":
+                arguments.append(FutureArgument(
+                    future=await DatabaseBlock._load_future(conn, None, res["id"], preloaded=preloaded) # type: ignore
+                ))
+            elif res["type"] == "DynamicFuture":
+                arguments.append(DynamicFutureArgument(
+                    dynamic_future=DynamicFuture.load(BytesIO(res["data"]))
+                ))
+            else:
+                raise NotImplementedError
+        return Future(
+            program_id=ProgramID.loads(program_id),
+            function_name=Identifier.loads(function_name),
+            arguments=Vec[Argument, u8](arguments)
+        )
 
     @staticmethod
     @profile  # pyright: ignore [reportUntypedFunctionDecorator]
-    async def _get_transition_from_dict(transition: dict[str, Any], conn: psycopg.AsyncConnection[DictRow]):
+    async def _get_transition_from_dict(transition: dict[str, Any], conn: psycopg.AsyncConnection[DictRow],
+                                        preloaded: Optional[dict[str, Any]] = None):
         async with conn.cursor() as cur:
-            await cur.execute("SELECT * FROM get_transition_inputs(%s)", (transition["id"],))
-            transition_inputs = await cur.fetchall()
+            if preloaded is None:
+                await cur.execute("SELECT * FROM get_transition_inputs(%s)", (transition["id"],))
+                transition_inputs = await cur.fetchall()
+            else:
+                transition_inputs = preloaded["transition_inputs"].get(transition["id"], [])
             tis: list[tuple[TransitionInput, int]] = []
             for transition_input in transition_inputs:
                 if transition_input["type"] == TransitionInput.Type.Public.name:
@@ -144,8 +162,11 @@ class DatabaseBlock(DatabaseBase):
             tis.sort(key=lambda x: x[1])
             transition_inputs = [x[0] for x in tis]
 
-            await cur.execute("SELECT * FROM get_transition_outputs(%s)", (transition["id"],))
-            transition_outputs = await cur.fetchall()
+            if preloaded is None:
+                await cur.execute("SELECT * FROM get_transition_outputs(%s)", (transition["id"],))
+                transition_outputs = await cur.fetchall()
+            else:
+                transition_outputs = preloaded["transition_outputs"].get(transition["id"], [])
             tos: list[tuple[TransitionOutput, int]] = []
             for transition_output in transition_outputs:
                 if transition_output["type"] == TransitionOutput.Type.Public.name:
@@ -186,7 +207,7 @@ class DatabaseBlock(DatabaseBase):
                         commitment=Field.loads(transition_output["external_record_commitment"]),
                     ), transition_output["index"]))
                 elif transition_output["type"] == TransitionOutput.Type.Future.name:
-                    future = await DatabaseBlock._load_future(conn, transition_output["future_id"], None)
+                    future = await DatabaseBlock._load_future(conn, transition_output["future_id"], None, preloaded=preloaded)
                     tos.append((FutureTransitionOutput(
                         future_hash=Field.loads(transition_output["future_hash"]),
                         future=Option[Future](future)
@@ -747,10 +768,14 @@ class DatabaseBlock(DatabaseBase):
                     raise
 
     @staticmethod
-    async def get_confirmed_transaction_from_dict(conn: psycopg.AsyncConnection[DictRow], confirmed_transaction: dict[str, Any]) -> ConfirmedTransaction:
+    async def get_confirmed_transaction_from_dict(conn: psycopg.AsyncConnection[DictRow], confirmed_transaction: dict[str, Any],
+                                                  preloaded: Optional[dict[str, Any]] = None) -> ConfirmedTransaction:
         async with conn.cursor() as cur:
-            await cur.execute("SELECT * FROM get_finalize_operations(%s)", (confirmed_transaction["confirmed_transaction_id"],))
-            finalize_operations = await cur.fetchall()
+            if preloaded is None:
+                await cur.execute("SELECT * FROM get_finalize_operations(%s)", (confirmed_transaction["confirmed_transaction_id"],))
+                finalize_operations = await cur.fetchall()
+            else:
+                finalize_operations = preloaded["finalize_operations"].get(confirmed_transaction["confirmed_transaction_id"], [])
             f: list[FinalizeOperation] = []
             for finalize_operation in finalize_operations:
                 if finalize_operation["type"] == FinalizeOperation.Type.InitializeMapping.name:
@@ -784,22 +809,32 @@ class DatabaseBlock(DatabaseBase):
             match confirmed_transaction["confirmed_transaction_type"]:
                 case ConfirmedTransaction.Type.AcceptedDeploy.name | ConfirmedTransaction.Type.RejectedDeploy.name:
                     deploy_transaction = transaction
-                    await cur.execute(
-                        "SELECT raw_data, owner, signature, checksum FROM program "
-                        "WHERE transaction_deploy_id = %s AND edition = %s",
-                        (deploy_transaction["transaction_deploy_id"], deploy_transaction["edition"])
-                    )
-                    program_data = await cur.fetchone()
+                    if preloaded is None:
+                        await cur.execute(
+                            "SELECT raw_data, owner, signature, checksum FROM program "
+                            "WHERE transaction_deploy_id = %s AND edition = %s",
+                            (deploy_transaction["transaction_deploy_id"], deploy_transaction["edition"])
+                        )
+                        program_data = await cur.fetchone()
+                    else:
+                        program_data = preloaded["programs_by_deploy"].get(
+                            (deploy_transaction["transaction_deploy_id"], deploy_transaction["edition"])
+                        )
                     is_v3_amendment = False
                     if program_data is None:
                         # V3 amendment: program row points to the original deploy, not this one
                         is_v3_amendment = True
-                        await cur.execute(
-                            "SELECT raw_data, owner, signature, checksum FROM program "
-                            "WHERE program_id = %s AND edition = %s",
-                            (deploy_transaction["program_id"], deploy_transaction["edition"])
-                        )
-                        program_data = await cur.fetchone()
+                        if preloaded is None:
+                            await cur.execute(
+                                "SELECT raw_data, owner, signature, checksum FROM program "
+                                "WHERE program_id = %s AND edition = %s",
+                                (deploy_transaction["program_id"], deploy_transaction["edition"])
+                            )
+                            program_data = await cur.fetchone()
+                        else:
+                            program_data = preloaded["programs_by_program"].get(
+                                (deploy_transaction["program_id"], deploy_transaction["edition"])
+                            )
                     if confirmed_transaction["confirmed_transaction_type"] == ConfirmedTransaction.Type.AcceptedDeploy.name:
                         if program_data is None:
                             raise RuntimeError("database inconsistent")
@@ -855,18 +890,21 @@ class DatabaseBlock(DatabaseBase):
                     fee_dict = transaction
                     if not fee_dict:
                         raise RuntimeError("database inconsistent")
-                    await cur.execute(
-                        "SELECT * FROM transition WHERE fee_id = %s",
-                        (fee_dict["fee_id"],)
-                    )
-                    fee_transition = await cur.fetchone()
+                    if preloaded is None:
+                        await cur.execute(
+                            "SELECT * FROM transition WHERE fee_id = %s",
+                            (fee_dict["fee_id"],)
+                        )
+                        fee_transition = await cur.fetchone()
+                    else:
+                        fee_transition = preloaded["transitions_by_fee"].get(fee_dict["fee_id"])
                     if fee_transition is None:
                         raise ValueError("fee transition not found")
                     proof = None
                     if fee_dict["fee_proof"] is not None:
                         proof = Proof.loads(fee_dict["fee_proof"])
                     fee = Fee(
-                        transition=await DatabaseBlock._get_transition_from_dict(fee_transition, conn),
+                        transition=await DatabaseBlock._get_transition_from_dict(fee_transition, conn, preloaded=preloaded),
                         global_state_root=StateRoot.loads(fee_dict["fee_global_state_root"]),
                         proof=Option[Proof](proof),
                     )
@@ -912,23 +950,29 @@ class DatabaseBlock(DatabaseBase):
                         )
                 case ConfirmedTransaction.Type.AcceptedExecute.name | ConfirmedTransaction.Type.RejectedExecute.name:
                     execute_transaction = transaction
-                    await cur.execute(
-                        "SELECT * FROM transition WHERE transaction_execute_id = %s ORDER BY id",
-                        (execute_transaction["transaction_execute_id"],)
-                    )
-                    transitions = await cur.fetchall()
+                    if preloaded is None:
+                        await cur.execute(
+                            "SELECT * FROM transition WHERE transaction_execute_id = %s ORDER BY id",
+                            (execute_transaction["transaction_execute_id"],)
+                        )
+                        transitions = await cur.fetchall()
+                    else:
+                        transitions = preloaded["transitions_by_execute"].get(execute_transaction["transaction_execute_id"], [])
                     tss: list[Transition] = []
                     for transition in transitions:
-                        tss.append(await DatabaseBlock._get_transition_from_dict(transition, conn))
+                        tss.append(await DatabaseBlock._get_transition_from_dict(transition, conn, preloaded=preloaded))
                     fee = transaction
                     if fee["fee_id"] is None:
                         fee = None
                     else:
-                        await cur.execute(
-                            "SELECT * FROM transition WHERE fee_id = %s",
-                            (fee["fee_id"],)
-                        )
-                        fee_transition = await cur.fetchone()
+                        if preloaded is None:
+                            await cur.execute(
+                                "SELECT * FROM transition WHERE fee_id = %s",
+                                (fee["fee_id"],)
+                            )
+                            fee_transition = await cur.fetchone()
+                        else:
+                            fee_transition = preloaded["transitions_by_fee"].get(fee["fee_id"])
                         if fee_transition is None:
                             print(transaction)
                             raise ValueError("fee transition not found")
@@ -936,7 +980,7 @@ class DatabaseBlock(DatabaseBase):
                         if fee["fee_proof"] is not None:
                             proof = Proof.loads(fee["fee_proof"])
                         fee = Fee(
-                            transition=await DatabaseBlock._get_transition_from_dict(fee_transition, conn),
+                            transition=await DatabaseBlock._get_transition_from_dict(fee_transition, conn, preloaded=preloaded),
                             global_state_root=StateRoot.loads(fee["fee_global_state_root"]),
                             proof=Option[Proof](proof),
                         )
@@ -1040,13 +1084,288 @@ class DatabaseBlock(DatabaseBase):
 
     @staticmethod
     @profile  # pyright: ignore [reportUntypedFunctionDecorator]
+    async def _load_block_transaction_context(conn: psycopg.AsyncConnection[DictRow], block_id: int,
+                                              confirmed_transactions: list[dict[str, Any]]) -> dict[str, Any]:
+        context: dict[str, Any] = {
+            "finalize_operations": {},
+            "programs_by_deploy": {},
+            "programs_by_program": {},
+            "transitions_by_execute": {},
+            "transitions_by_fee": {},
+            "transition_inputs": {},
+            "transition_outputs": {},
+            "futures_output": {},
+            "futures_arg": {},
+            "future_arguments": {},
+        }
+        ct_ids = [row["confirmed_transaction_id"] for row in confirmed_transactions]
+        deploy_pairs = sorted({
+            (row["transaction_deploy_id"], row["edition"])
+            for row in confirmed_transactions
+            if row["transaction_deploy_id"] is not None and row["edition"] is not None
+        })
+        program_pairs = sorted({
+            (row["program_id"], row["edition"])
+            for row in confirmed_transactions
+            if row["program_id"] is not None and row["edition"] is not None
+        })
+        execute_ids = sorted({
+            row["transaction_execute_id"]
+            for row in confirmed_transactions
+            if row["transaction_execute_id"] is not None
+        })
+        fee_ids = sorted({
+            row["fee_id"]
+            for row in confirmed_transactions
+            if row["fee_id"] is not None
+        })
+        async with conn.cursor() as cur:
+            if ct_ids:
+                await cur.execute(
+                    """
+                    SELECT fo.confirmed_transaction_id AS confirmed_transaction_id,
+                           fo.type::text AS type,
+                           fo."index" AS "index",
+                           COALESCE(fim.mapping_id, fikv.mapping_id, fukv.mapping_id,
+                                    frkv.mapping_id, frm.mapping_id, frp.mapping_id) AS mapping_id,
+                           COALESCE(fikv.key_id, fukv.key_id, frkv.key_id) AS key_id,
+                           COALESCE(fikv.value_id, fukv.value_id) AS value_id
+                    FROM finalize_operation fo
+                    JOIN confirmed_transaction ct ON ct.id = fo.confirmed_transaction_id
+                    LEFT JOIN finalize_operation_initialize_mapping fim ON fim.finalize_operation_id = fo.id
+                    LEFT JOIN finalize_operation_insert_kv fikv ON fikv.finalize_operation_id = fo.id
+                    LEFT JOIN finalize_operation_update_kv fukv ON fukv.finalize_operation_id = fo.id
+                    LEFT JOIN finalize_operation_remove_kv frkv ON frkv.finalize_operation_id = fo.id
+                    LEFT JOIN finalize_operation_remove_mapping frm ON frm.finalize_operation_id = fo.id
+                    LEFT JOIN finalize_operation_replace_mapping frp ON frp.finalize_operation_id = fo.id
+                    WHERE ct.block_id = %s
+                    ORDER BY fo.id
+                    """,
+                    (block_id,)
+                )
+                for row in await cur.fetchall():
+                    context["finalize_operations"].setdefault(row["confirmed_transaction_id"], []).append(row)
+
+            if deploy_pairs or program_pairs:
+                await cur.execute(
+                    """
+                    SELECT transaction_deploy_id, edition, program_id, raw_data, owner, signature, checksum
+                    FROM program
+                    WHERE (transaction_deploy_id, edition) IN (SELECT * FROM unnest(%s::int[], %s::int[]))
+                       OR (program_id, edition) IN (SELECT * FROM unnest(%s::text[], %s::int[]))
+                    ORDER BY id
+                    """,
+                    (
+                        [pair[0] for pair in deploy_pairs],
+                        [pair[1] for pair in deploy_pairs],
+                        [pair[0] for pair in program_pairs],
+                        [pair[1] for pair in program_pairs],
+                    )
+                )
+                for row in await cur.fetchall():
+                    if row["transaction_deploy_id"] is not None:
+                        context["programs_by_deploy"].setdefault((row["transaction_deploy_id"], row["edition"]), row)
+                    context["programs_by_program"].setdefault((row["program_id"], row["edition"]), row)
+
+            if execute_ids:
+                await cur.execute(
+                    "SELECT * FROM transition WHERE transaction_execute_id = ANY(%s) ORDER BY id",
+                    (execute_ids,)
+                )
+                for row in await cur.fetchall():
+                    context["transitions_by_execute"].setdefault(row["transaction_execute_id"], []).append(row)
+
+            if fee_ids:
+                await cur.execute(
+                    "SELECT * FROM transition WHERE fee_id = ANY(%s) ORDER BY id",
+                    (fee_ids,)
+                )
+                for row in await cur.fetchall():
+                    if row["fee_id"] not in context["transitions_by_fee"]:
+                        context["transitions_by_fee"][row["fee_id"]] = row
+
+            transition_ids = sorted({
+                row["id"]
+                for rows in context["transitions_by_execute"].values()
+                for row in rows
+            } | {row["id"] for row in context["transitions_by_fee"].values()})
+
+            if transition_ids:
+                await cur.execute(
+                    """
+                    SELECT ti.transition_id AS transition_id,
+                           ti.type::text AS type,
+                           ti."index" AS "index",
+                           tipub.plaintext_hash AS plaintext_hash,
+                           tipub.plaintext AS plaintext,
+                           tipriv.ciphertext_hash AS ciphertext_hash,
+                           tipriv.ciphertext AS ciphertext,
+                           COALESCE(tir.serial_number, tirwd.serial_number) AS serial_number,
+                           COALESCE(tir.tag, tirwd.tag) AS tag,
+                           tier.commitment AS commitment,
+                           tidr.input_hash AS input_hash,
+                           COALESCE(tirwd.dynamic_id, tierwd.dynamic_id) AS dynamic_id,
+                           tierwd.external_hash AS external_hash
+                    FROM transition_input ti
+                    LEFT JOIN transition_input_public tipub ON tipub.transition_input_id = ti.id
+                    LEFT JOIN transition_input_private tipriv ON tipriv.transition_input_id = ti.id
+                    LEFT JOIN transition_input_record tir ON tir.transition_input_id = ti.id
+                    LEFT JOIN transition_input_external_record tier ON tier.transition_input_id = ti.id
+                    LEFT JOIN transition_input_dynamic_record tidr ON tidr.transition_input_id = ti.id
+                    LEFT JOIN transition_input_record_with_dynamic_id tirwd ON tirwd.transition_input_id = ti.id
+                    LEFT JOIN transition_input_external_record_with_dynamic_id tierwd ON tierwd.transition_input_id = ti.id
+                    WHERE ti.transition_id = ANY(%s)
+                    ORDER BY ti.transition_id, ti.id
+                    """,
+                    (transition_ids,)
+                )
+                for row in await cur.fetchall():
+                    context["transition_inputs"].setdefault(row["transition_id"], []).append(row)
+
+                await cur.execute(
+                    """
+                    SELECT tout.transition_id AS transition_id,
+                           tout.type::text AS type,
+                           tout."index" AS "index",
+                           topub.plaintext_hash AS plaintext_hash,
+                           topub.plaintext AS plaintext,
+                           topriv.ciphertext_hash AS ciphertext_hash,
+                           topriv.ciphertext AS ciphertext,
+                           tor.commitment AS record_commitment,
+                           tor.checksum AS checksum,
+                           tor.record_ciphertext AS record_ciphertext,
+                           tor.sender_ciphertext AS sender_ciphertext,
+                           toer.commitment AS external_record_commitment,
+                           tof.id AS future_id,
+                           tof.future_hash AS future_hash,
+                           todr.commitment AS dynamic_commitment,
+                           torwd.commitment AS dynamic_record_commitment,
+                           torwd.checksum AS dynamic_record_checksum,
+                           torwd.record_ciphertext AS dynamic_record_ciphertext,
+                           torwd.sender_ciphertext AS dynamic_record_sender_ciphertext,
+                           torwd.dynamic_id AS dynamic_record_dynamic_id,
+                           toerwd.external_hash AS external_dynamic_hash,
+                           toerwd.dynamic_id AS external_dynamic_id
+                    FROM transition_output tout
+                    LEFT JOIN transition_output_public topub ON topub.transition_output_id = tout.id
+                    LEFT JOIN transition_output_private topriv ON topriv.transition_output_id = tout.id
+                    LEFT JOIN transition_output_record tor ON tor.transition_output_id = tout.id
+                    LEFT JOIN transition_output_external_record toer ON toer.transition_output_id = tout.id
+                    LEFT JOIN transition_output_future tof ON tof.transition_output_id = tout.id
+                    LEFT JOIN transition_output_dynamic_record todr ON todr.transition_output_id = tout.id
+                    LEFT JOIN transition_output_record_with_dynamic_id torwd ON torwd.transition_output_id = tout.id
+                    LEFT JOIN transition_output_external_record_with_dynamic_id toerwd ON toerwd.transition_output_id = tout.id
+                    WHERE tout.transition_id = ANY(%s)
+                    ORDER BY tout.transition_id, tout.id
+                    """,
+                    (transition_ids,)
+                )
+                for row in await cur.fetchall():
+                    context["transition_outputs"].setdefault(row["transition_id"], []).append(row)
+
+            output_future_ids = sorted({
+                output["future_id"]
+                for outputs in context["transition_outputs"].values()
+                for output in outputs
+                if output["type"] == TransitionOutput.Type.Future.name and output["future_id"] is not None
+            })
+
+            if output_future_ids:
+                await cur.execute(
+                    "SELECT id, type::text AS type, transition_output_future_id, future_argument_id, "
+                    "program_id, function_name FROM future WHERE type = 'Output' AND "
+                    "transition_output_future_id = ANY(%s) ORDER BY id",
+                    (output_future_ids,)
+                )
+                output_futures = await cur.fetchall()
+                for row in output_futures:
+                    if row["transition_output_future_id"] not in context["futures_output"]:
+                        context["futures_output"][row["transition_output_future_id"]] = row
+                processed_future_ids: set[int] = set()
+                pending_future_ids = [row["id"] for row in output_futures if row["id"] not in processed_future_ids]
+                while pending_future_ids:
+                    processed_future_ids.update(pending_future_ids)
+                    await cur.execute(
+                        "SELECT id, future_id, type::text AS type, data FROM future_argument "
+                        "WHERE future_id = ANY(%s) ORDER BY id",
+                        (pending_future_ids,)
+                    )
+                    argument_rows = await cur.fetchall()
+                    argument_future_ids: set[int] = set()
+                    for row in argument_rows:
+                        context["future_arguments"].setdefault(row["future_id"], []).append(row)
+                        if row["type"] == "Future":
+                            argument_future_ids.add(row["id"])
+                    if not argument_future_ids:
+                        break
+                    await cur.execute(
+                        "SELECT id, type::text AS type, transition_output_future_id, future_argument_id, "
+                        "program_id, function_name FROM future WHERE type = 'Argument' AND "
+                        "future_argument_id = ANY(%s) ORDER BY id",
+                        (sorted(argument_future_ids),)
+                    )
+                    next_futures = await cur.fetchall()
+                    for row in next_futures:
+                        if row["future_argument_id"] not in context["futures_arg"]:
+                            context["futures_arg"][row["future_argument_id"]] = row
+                    pending_future_ids = [
+                        row["id"] for row in next_futures if row["id"] not in processed_future_ids
+                    ]
+        return context
+
+    @staticmethod
+    @profile  # pyright: ignore [reportUntypedFunctionDecorator]
     async def _get_full_block(block: dict[str, Any], conn: psycopg.AsyncConnection[DictRow]):
         async with conn.cursor() as cur:
-            await cur.execute("SELECT * FROM get_confirmed_transactions(%s)", (block["id"],))
+            await cur.execute(
+                """
+                SELECT ct.id AS confirmed_transaction_id,
+                       ct.type::text AS confirmed_transaction_type,
+                       ct."index" AS "index",
+                       ct.reject_reason AS reject_reason,
+                       t.transaction_id AS transaction_id,
+                       t.type::text AS transaction_type,
+                       td.id AS transaction_deploy_id,
+                       td.edition AS edition,
+                       td.verifying_keys AS verifying_keys,
+                       td.program_id AS program_id,
+                       td.owner AS owner,
+                       te.id AS transaction_execute_id,
+                       te.global_state_root AS global_state_root,
+                       te.proof AS proof,
+                       f.id AS fee_id,
+                       f.global_state_root AS fee_global_state_root,
+                       f.proof AS fee_proof
+                FROM confirmed_transaction ct
+                JOIN transaction t ON t.confirmed_transaction_id = ct.id
+                LEFT JOIN LATERAL (
+                    SELECT id, edition, verifying_keys, program_id, owner
+                    FROM transaction_deploy
+                    WHERE transaction_id = t.id
+                    ORDER BY id LIMIT 1
+                ) td ON TRUE
+                LEFT JOIN LATERAL (
+                    SELECT id, global_state_root, proof
+                    FROM transaction_execute
+                    WHERE transaction_id = t.id
+                    ORDER BY id LIMIT 1
+                ) te ON TRUE
+                LEFT JOIN LATERAL (
+                    SELECT id, global_state_root, proof
+                    FROM fee
+                    WHERE transaction_id = t.id
+                    ORDER BY id LIMIT 1
+                ) f ON TRUE
+                WHERE ct.block_id = %s
+                ORDER BY ct."index"
+                """,
+                (block["id"],)
+            )
             confirmed_transactions = await cur.fetchall()
+            preloaded = await DatabaseBlock._load_block_transaction_context(conn, block["id"], confirmed_transactions)
             ctxs: list[ConfirmedTransaction] = []
             for confirmed_transaction in confirmed_transactions:
-                ctxs.append(await DatabaseBlock.get_confirmed_transaction_from_dict(conn, confirmed_transaction))
+                ctxs.append(await DatabaseBlock.get_confirmed_transaction_from_dict(conn, confirmed_transaction, preloaded=preloaded))
             await cur.execute("SELECT * FROM ratification WHERE block_id = %s ORDER BY index", (block["id"],))
             ratifications = await cur.fetchall()
             rs: list[Ratify] = []
