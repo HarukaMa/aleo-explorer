@@ -1343,6 +1343,19 @@ class DatabaseBlock(DatabaseBase):
                     await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
                     raise
 
+    async def get_block_timestamp_by_height(self, height: int) -> Optional[int]:
+        async with self.pool.connection() as conn:
+            async with conn.cursor() as cur:
+                try:
+                    await cur.execute("SELECT timestamp FROM block WHERE height = %s", (height,))
+                    result = await cur.fetchone()
+                    if result is None:
+                        return None
+                    return result["timestamp"]
+                except Exception as e:
+                    await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
+                    raise
+
     async def get_block_by_height(self, height: int) -> Block | None:
         async with self.pool.connection() as conn:
             async with conn.cursor() as cur:
@@ -1352,6 +1365,22 @@ class DatabaseBlock(DatabaseBase):
                     if block is None:
                         return None
                     return await self._get_full_block(block, conn)
+                except Exception as e:
+                    await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
+                    raise
+
+    async def get_block_before_timestamp(self, timestamp: int) -> Optional[tuple[int, int]]:
+        async with self.pool.connection() as conn:
+            async with conn.cursor() as cur:
+                try:
+                    await cur.execute(
+                        "SELECT height, timestamp FROM block WHERE timestamp < %s ORDER BY timestamp DESC LIMIT 1",
+                        (timestamp,)
+                    )
+                    result = await cur.fetchone()
+                    if result is None:
+                        return None
+                    return result["height"], result["timestamp"]
                 except Exception as e:
                     await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
                     raise

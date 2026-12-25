@@ -60,10 +60,9 @@ async def parse_history_params(db: Database, height_param: Optional[str], time_p
             height = int(height_param)
         except ValueError:
             return JSONResponse({"error": "Invalid height"}, status_code=400)
-        block = await db.get_block_by_height(height)
-        if block is None:
+        block_timestamp = await db.get_block_timestamp_by_height(height)
+        if block_timestamp is None:
             return JSONResponse({"error": "Invalid height"}, status_code=400)
-        block_timestamp = block.header.metadata.timestamp
     elif time_param is not None:
         try:
             timestamp = int(time_param)
@@ -72,18 +71,14 @@ async def parse_history_params(db: Database, height_param: Optional[str], time_p
                 timestamp = int(datetime.datetime.fromisoformat(time_param).timestamp())
             except ValueError:
                 return JSONResponse({"error": "Invalid time"}, status_code=400)
-        block = await db.get_block_from_timestamp(timestamp)
+        block = await db.get_block_before_timestamp(timestamp)
         if block is None:
             return JSONResponse({"error": "No block found for the specified time"}, status_code=404)
-        height = block.height
-        block_timestamp = block.header.metadata.timestamp
+        height, block_timestamp = block
     else:
         height = await db.get_latest_height()
         if height is None:
             return JSONResponse({"error": "Database uninitialized"}, status_code=500)
-        block = await db.get_block_by_height(height)
-        if block is None:
-            return JSONResponse({"error": "Database uninitialized"}, status_code=500)
-        block_timestamp = block.header.metadata.timestamp
+        block_timestamp = await db.get_latest_block_timestamp()
 
-    return height, block, block_timestamp
+    return height, block_timestamp

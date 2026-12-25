@@ -23,7 +23,7 @@ async def address_staking_route(request: Request):
     parse_result = await parse_history_params(db, height, time_str)
     if isinstance(parse_result, JSONResponse):
         return parse_result
-    height, _, block_timestamp = parse_result
+    height, block_timestamp = parse_result
 
     value = LiteralPlaintext(
         literal=Literal(
@@ -60,7 +60,7 @@ async def address_delegated_route(request: Request):
     parse_result = await parse_history_params(db, height, time_str)
     if isinstance(parse_result, JSONResponse):
         return parse_result
-    height, _, block_timestamp = parse_result
+    height, block_timestamp = parse_result
 
     value = LiteralPlaintext(
         literal=Literal(

@@ -1,12 +1,11 @@
 import re
 from io import BytesIO
-from typing import cast
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from aleo_types import Program, Value, LiteralPlaintextType, LiteralPlaintext, \
-    Identifier, Literal, StructPlaintextType, StructPlaintext, Block
+    Identifier, Literal, StructPlaintextType, StructPlaintext
 from aleo_types.cached import cached_get_key_id
 from api.utils import async_check_sync, use_program_cache, parse_history_params
 from db import Database
@@ -75,7 +74,7 @@ async def mapping_route(request: Request, program_cache: dict[str, dict[int, Pro
         parse_result = await parse_history_params(db, height, time_str)
         if isinstance(parse_result, JSONResponse):
             return parse_result
-        height, _, block_timestamp = parse_result
+        height, block_timestamp = parse_result
         value_bytes, data_height = await db.get_mapping_value_at_height(program_id, mapping, key_id, height)
 
     else:
@@ -93,7 +92,9 @@ async def mapping_route(request: Request, program_cache: dict[str, dict[int, Pro
         return JSONResponse(str(value))
 
     if data_height is not None and data_height != height:
-        block_timestamp = cast(Block, (await db.get_block_by_height(data_height))).header.metadata.timestamp
+        block_timestamp = await db.get_block_timestamp_by_height(data_height)
+        if block_timestamp is None:
+            return JSONResponse({"error": "Internal error: block missing"}, status_code=500)
         height = data_height
     return JSONResponse({
         "height": height,
