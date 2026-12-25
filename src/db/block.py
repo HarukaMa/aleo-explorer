@@ -288,6 +288,23 @@ class DatabaseBlock(DatabaseBase):
                     await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
                     raise
 
+    async def get_block_info_by_transaction_id(self, transaction_id: TransactionID | str) -> Optional[dict[str, Any]]:
+        async with self.pool.connection() as conn:
+            async with conn.cursor() as cur:
+                try:
+                    await cur.execute(
+                        "SELECT b.height, b.timestamp, b.confirm_timestamp FROM block b "
+                        "JOIN confirmed_transaction ct ON b.id = ct.block_id "
+                        "JOIN transaction t ON ct.id = t.confirmed_transaction_id WHERE t.transaction_id = %s",
+                        (str(transaction_id),)
+                    )
+                    if (res := await cur.fetchone()) is None:
+                        return None
+                    return res
+                except Exception as e:
+                    await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
+                    raise
+
     async def get_block_from_transition_id(self, transition_id: TransitionID | str) -> Block | None:
         async with self.pool.connection() as conn:
             async with conn.cursor() as cur:
@@ -344,6 +361,21 @@ class DatabaseBlock(DatabaseBase):
                     if not res:
                         return None
                     return res["confirm_timestamp"]
+                except Exception as e:
+                    await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
+                    raise
+
+    async def get_block_info_by_height(self, height: int) -> Optional[dict[str, Any]]:
+        async with self.pool.connection() as conn:
+            async with conn.cursor() as cur:
+                try:
+                    await cur.execute(
+                        "SELECT height, timestamp, confirm_timestamp FROM block WHERE height = %s",
+                        (height,)
+                    )
+                    if (res := await cur.fetchone()) is None:
+                        return None
+                    return res
                 except Exception as e:
                     await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
                     raise

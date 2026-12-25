@@ -278,18 +278,20 @@ async def transaction_route(request: Request):
         height = await db.get_transaction_aborted_height(tx_id)
         if height is None:
             raise HTTPException(status_code=550, detail="Database inconsistent")
-        block = await db.get_block_by_height(height)
-        if block is None:
+        block_info = await db.get_block_info_by_height(height)
+        if block_info is None:
             raise HTTPException(status_code=550, detail="Database inconsistent")
-        block_confirm_time = await db.get_block_confirm_time(height)
+        block_height = int(block_info["height"])
+        block_confirm_time = block_info["confirm_timestamp"]
     elif confirmed_transaction is None:
-        block = None
+        block_height = None
         block_confirm_time = None
     else:
-        block = await db.get_block_from_transaction_id(tx_id)
-        if block is None:
+        block_info = await db.get_block_info_by_transaction_id(tx_id)
+        if block_info is None:
             raise HTTPException(status_code=550, detail="Database inconsistent")
-        block_confirm_time = await db.get_block_confirm_time(block.height)
+        block_height = int(block_info["height"])
+        block_confirm_time = block_info["confirm_timestamp"]
 
     fee = transaction.fee
     if isinstance(fee, Fee):
@@ -308,9 +310,9 @@ async def transaction_route(request: Request):
     burnt = 0
     detailed_fee_breakdown = isinstance(confirmed_transaction, (AcceptedDeploy, AcceptedExecute))
     if detailed_fee_breakdown:
-        if block is None:
+        if block_height is None:
             raise HTTPException(status_code=550, detail="Database inconsistent")
-        breakdown = await confirmed_transaction.get_fee_breakdown(db, int(block.height))
+        breakdown = await confirmed_transaction.get_fee_breakdown(db, block_height)
         minimum_fee = breakdown.minimum_fee
         storage_cost = breakdown.storage_cost
         synthesis_cost = breakdown.synthesis_cost
@@ -325,7 +327,7 @@ async def transaction_route(request: Request):
     ctx: dict[str, Any] = {
         "tx_id": tx_id,
         "tx_id_trunc": str(tx_id)[:12] + "..." + str(tx_id)[-6:],
-        "block": block,
+        "block_height": block_height,
         "block_confirm_time": block_confirm_time,
         "index": index,
         "transaction": transaction,
@@ -433,31 +435,27 @@ async def transaction_route(request: Request):
 
     mapping_operations: Optional[list[dict[str, Any]]] = None
     if confirmed_transaction is not None and not aborted:
-        if block is None:
+        if block_height is None:
             raise Unreachable
         limited_tracking = {
             cached_get_mapping_id("credits.aleo", "committee"): ("credits.aleo", "committee"),
             cached_get_mapping_id("credits.aleo", "bonded"): ("credits.aleo", "bonded"),
         }
+        finalize_ops = await db.get_finalize_operations_by_height(block_height)
         fos: list[FinalizeOperation] = []
         untracked_fos: list[FinalizeOperation] = []
-        for ct in block.transactions:
-            for fo in ct.finalize:
-                if isinstance(fo, (UpdateKeyValue, RemoveKeyValue)):
-                    if str(fo.mapping_id) in limited_tracking:
-                        untracked_fos.append(fo)
-                    else:
-                        fos.append(fo)
-        mhs = await db.get_transaction_mapping_history_by_height(block.height)
+        for fo in finalize_ops:
+            if isinstance(fo, (UpdateKeyValue, RemoveKeyValue)):
+                if str(fo.mapping_id) in limited_tracking:
+                    untracked_fos.append(fo)
+                else:
+                    fos.append(fo)
+        mhs = await db.get_transaction_mapping_history_by_height(block_height)
         # TODO: remove compatibility after mainnet
         after_tracking = False
         if len(fos) + len(untracked_fos) == len(mhs):
             after_tracking = True
-            fos = []
-            for ct in block.transactions:
-                for fo in ct.finalize:
-                    if isinstance(fo, (UpdateKeyValue, RemoveKeyValue)):
-                        fos.append(fo)
+            fos = list(finalize_ops)
         if len(fos) == len(mhs):
             indices: list[int] = []
             untracked_indices: list[int] = []

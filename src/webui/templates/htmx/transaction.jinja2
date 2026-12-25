@@ -57,7 +57,7 @@
                 {% endif %}
                 {% set delta = block_confirm_time - first_seen %}
                 {% call data_line("Aborted at block") %}
-                    <a href="/block?h={{ block.header.metadata.height }}">{{ block.header.metadata.height | format_number | safe }}</a>
+                    <a href="/block?h={{ block_height }}">{{ block_height | format_number | safe }}</a>
                     ({{ block_confirm_time | format_time | safe }}{% if delta > 0 %}, aborted in {{ delta | format_time_delta }}{% endif %})
                 {% endcall %}
             {% else %}
@@ -66,7 +66,7 @@
                 {% endif %}
                 {% set delta = block_confirm_time - first_seen %}
                 {% call data_line("Confirmed at block") %}
-                    <a href="/block?h={{ block.header.metadata.height }}">{{ block.header.metadata.height | format_number | safe }}</a>
+                    <a href="/block?h={{ block_height }}">{{ block_height | format_number | safe }}</a>
                     ({{ block_confirm_time | format_time | safe }}{% if delta > 0 %}, confirmed in {{ delta | format_time_delta }}{% endif %})
                 {% endcall %}
                 {% call data_line("Index") %}

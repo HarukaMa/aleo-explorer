@@ -352,44 +352,33 @@ class DatabaseMapping(DatabaseBase):
             async with conn.cursor() as cur:
                 try:
                     await cur.execute(
-                        "SELECT f.id, f.type FROM finalize_operation f "
-                        "JOIN confirmed_transaction ct on ct.id = f.confirmed_transaction_id "
-                        "JOIN block b on b.id = ct.block_id "
-                        "WHERE b.height = %s "
-                        "ORDER BY f.id",
+                        "SELECT f.id, f.type, COALESCE(fukv.mapping_id, frkv.mapping_id) mapping_id, "
+                        "COALESCE(fukv.key_id, frkv.key_id) key_id, fukv.value_id FROM finalize_operation f "
+                        "JOIN confirmed_transaction ct ON ct.id = f.confirmed_transaction_id "
+                        "JOIN block b ON b.id = ct.block_id "
+                        "LEFT JOIN finalize_operation_update_kv fukv ON fukv.finalize_operation_id = f.id "
+                        "LEFT JOIN finalize_operation_remove_kv frkv ON frkv.finalize_operation_id = f.id "
+                        "WHERE b.height = %s AND f.type IN ('UpdateKeyValue','RemoveKeyValue') "
+                        "ORDER BY ct.\"index\", f.id",
                         (height,)
                     )
                     data = await cur.fetchall()
                     result: list[FinalizeOperation] = []
                     for d in data:
                         if d["type"] == "UpdateKeyValue":
-                            await cur.execute(
-                                "SELECT mapping_id, key_id, value_id FROM finalize_operation_update_kv fu "
-                                "JOIN explorer.finalize_operation fo on fo.id = fu.finalize_operation_id "
-                                "WHERE fo.id = %s",
-                                (d["id"],)
-                            )
-                            u = await cur.fetchone()
-                            if u is None:
+                            if d["mapping_id"] is None or d["key_id"] is None or d["value_id"] is None:
                                 raise ValueError(f"finalize operation {d['id']} not found")
                             result.append(UpdateKeyValue(
-                                mapping_id=Field.loads(u["mapping_id"]),
-                                key_id=Field.loads(u["key_id"]),
-                                value_id=Field.loads(u["value_id"]),
+                                mapping_id=Field.loads(d["mapping_id"]),
+                                key_id=Field.loads(d["key_id"]),
+                                value_id=Field.loads(d["value_id"]),
                             ))
                         elif d["type"] == "RemoveKeyValue":
-                            await cur.execute(
-                                "SELECT mapping_id, key_id FROM finalize_operation_remove_kv fu "
-                                "JOIN explorer.finalize_operation fo on fo.id = fu.finalize_operation_id "
-                                "WHERE fo.id = %s",
-                                (d["id"],)
-                            )
-                            u = await cur.fetchone()
-                            if u is None:
+                            if d["mapping_id"] is None or d["key_id"] is None:
                                 raise ValueError(f"finalize operation {d['id']} not found")
                             result.append(RemoveKeyValue(
-                                mapping_id=Field.loads(u["mapping_id"]),
-                                key_id=Field.loads(u["key_id"]),
+                                mapping_id=Field.loads(d["mapping_id"]),
+                                key_id=Field.loads(d["key_id"]),
                             ))
                     return result
                 except Exception as e:

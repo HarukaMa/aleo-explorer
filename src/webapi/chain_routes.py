@@ -352,35 +352,38 @@ async def transaction_route(request: Request):
     else:
         return CJSONResponse({"error": "Unsupported transaction type"}, status_code=500)
 
+    block_height: Optional[int] = None
+    block_timestamp: Optional[str] = None
+    block_confirm_time: Optional[int] = None
     if aborted:
         height = await db.get_transaction_aborted_height(tx_id)
         if height is None:
             return CJSONResponse({"error": "Internal error: aborted tx missing"}, status_code=500)
-        block = await db.get_block_by_height(height)
-        if block is None:
+        block_info = await db.get_block_info_by_height(height)
+        if block_info is None:
             return CJSONResponse({"error": "Internal error: block missing"}, status_code=500)
-        block_confirm_time = await db.get_block_confirm_time(height)
-    elif confirmed_transaction is None:
-        block = None
-        block_confirm_time = None
-    else:
-        block = await db.get_block_from_transaction_id(tx_id)
-        if block is None:
+        block_height = int(block_info["height"])
+        block_timestamp = str(block_info["timestamp"])
+        block_confirm_time = block_info["confirm_timestamp"]
+    elif confirmed_transaction is not None:
+        block_info = await db.get_block_info_by_transaction_id(tx_id)
+        if block_info is None:
             return CJSONResponse({"error": "Internal error: block missing"}, status_code=500)
-        block_confirm_time = await db.get_block_confirm_time(block.height)
-
+        block_height = int(block_info["height"])
+        block_timestamp = str(block_info["timestamp"])
+        block_confirm_time = block_info["confirm_timestamp"]
 
     fee_breakdown = await _fee_breakdown(
         db,
         transaction,
         confirmed_transaction,
-        int(block.height) if block is not None else None,
+        block_height,
     )
     result: dict[str, Any] = {
         "tx_id": tx_id,
-        "height": block.height if block is not None else None,
+        "height": block_height,
         "block_confirm_time": block_confirm_time,
-        "block_timestamp": block.header.metadata.timestamp if block is not None else None,
+        "block_timestamp": block_timestamp,
         "type": transaction_type,
         "state": transaction_state,
         **fee_breakdown,
@@ -399,31 +402,27 @@ async def transaction_route(request: Request):
 
     mapping_operations: Optional[list[dict[str, Any]]] = None
     if confirmed_transaction is not None and not aborted:
-        if block is None:
+        if block_height is None:
             return CJSONResponse({"error": "Internal error: block missing"}, status_code=500)
         limited_tracking = {
             cached_get_mapping_id("credits.aleo", "committee"): ("credits.aleo", "committee"),
             cached_get_mapping_id("credits.aleo", "bonded"): ("credits.aleo", "bonded"),
         }
+        finalize_ops = await db.get_finalize_operations_by_height(block_height)
         fos: list[FinalizeOperation] = []
         untracked_fos: list[FinalizeOperation] = []
-        for ct in block.transactions:
-            for fo in ct.finalize:
-                if isinstance(fo, (UpdateKeyValue, RemoveKeyValue)):
-                    if str(fo.mapping_id) in limited_tracking:
-                        untracked_fos.append(fo)
-                    else:
-                        fos.append(fo)
-        mhs = await db.get_transaction_mapping_history_by_height(block.height)
+        for fo in finalize_ops:
+            if isinstance(fo, (UpdateKeyValue, RemoveKeyValue)):
+                if str(fo.mapping_id) in limited_tracking:
+                    untracked_fos.append(fo)
+                else:
+                    fos.append(fo)
+        mhs = await db.get_transaction_mapping_history_by_height(block_height)
         # TODO: remove compatibility after mainnet
         after_tracking = False
         if len(fos) + len(untracked_fos) == len(mhs):
             after_tracking = True
-            fos = []
-            for ct in block.transactions:
-                for fo in ct.finalize:
-                    if isinstance(fo, (UpdateKeyValue, RemoveKeyValue)):
-                        fos.append(fo)
+            fos = list(finalize_ops)
         if len(fos) == len(mhs):
             indices: list[int] = []
             untracked_indices: list[int] = []
