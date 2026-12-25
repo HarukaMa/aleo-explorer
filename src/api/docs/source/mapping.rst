@@ -164,6 +164,67 @@ List All Values in Mapping
       :statuscode 200: no error
       :statuscode 404: program / mapping not found
 
+.. _mapping-list-all-values-v3:
+
+List All Values in Mapping (v3)
+-------------------------------
+
+.. http:get:: /v3/mapping/list_program_mapping_values/(program_id)/(mapping_id)
+
+   :query height: (optional) retrieve data at a specific block height. Mutually exclusive with ``time``.
+   :query time: (optional) retrieve data at a specific time. Accepts a number as unix epoch, or a string in ISO 8601 format. Mutually exclusive with ``height``.
+   :query count: (optional) number of values to return (default: 50, max: 100)
+   :query cursor: (optional) opaque cursor for pagination
+   :>json int height: block height of the returned snapshot.
+   :>json int timestamp: block timestamp of the returned snapshot.
+   :>json list result: list of key-value pairs.
+   :>json str cursor: opaque cursor for the next page, or ``0`` when there are no more values.
+
+   List all values in a mapping as of a block height or time.
+
+   The response is a consistent snapshot: the first request pins a height (the latest height when neither ``height``
+   nor ``time`` is provided) and the ``cursor`` encodes that height together with the position in the mapping.
+   To continue pagination, pass the returned ``cursor`` unchanged; the same height is used for every page.
+   If ``height`` or ``time`` is also provided with a ``cursor``, the resolved height must match the cursor height,
+   otherwise the request is rejected with status 400.
+
+   For ``credits.aleo`` mappings ``committee``, ``bonded`` and ``delegated``, values are sourced from history
+   snapshots; the effective snapshot height is reported in the ``height`` field and remains consistent across pages.
+
+   .. versionchanged:: 3
+      Added stable snapshot pagination with ``height`` and ``time`` query parameters. The ``cursor`` is now an opaque
+      string and the response includes ``height`` and ``timestamp``. Earlier versions keep their existing format.
+
+   **Example request**:
+
+   .. sourcecode:: http
+
+      GET /v3/mapping/list_program_mapping_values/credits.aleo/account?count=5 HTTP/1.1
+      Host: api.aleoscan.io
+
+   **Example response**:
+
+   .. sourcecode:: http
+
+      HTTP/1.1 200 OK
+      Content-Type: application/json
+
+      {
+          "result": [
+              {
+                  "key": "aleo1ldtk5svxnglkcd59j5uf5n4uj6mtaavg03tqtsvvhpd3mr889vyqvh8wnp",
+                  "value": "50000000u64"
+              }
+          ],
+          "cursor": "30000000:123456789field",
+          "height": 30000000,
+          "timestamp": 1710000000
+      }
+
+   :statuscode 200: no error
+   :statuscode 400: invalid cursor, cursor height mismatch, or invalid height / time
+   :statuscode 404: program / mapping not found
+
 .. _mapping-get-key-count:
 
 Get Mapping Key Count

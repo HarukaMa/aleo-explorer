@@ -1,5 +1,6 @@
 import re
 from io import BytesIO
+from typing import Optional
 
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -164,6 +165,63 @@ async def mapping_value_list_route(request: Request, program_cache: dict[str, di
                 "value": str(item["value"]),
             }
         return JSONResponse(res_0)
+
+    elif version >= 3:
+        count = int(request.query_params.get("count", 50))
+        if count > 100:
+            count = 100
+        height_param = request.query_params.get("height")
+        time_param = request.query_params.get("time")
+        cursor_param = request.query_params.get("cursor", "")
+        cursor_key: Optional[str] = None
+        if cursor_param and cursor_param != "0":
+            parts = cursor_param.split(":", 1)
+            if len(parts) != 2:
+                return JSONResponse({"error": "Invalid cursor"}, status_code=400)
+            try:
+                cursor_height = int(parts[0])
+            except ValueError:
+                return JSONResponse({"error": "Invalid cursor"}, status_code=400)
+            if not parts[1]:
+                return JSONResponse({"error": "Invalid cursor"}, status_code=400)
+            cursor_key = parts[1]
+            if height_param is not None or time_param is not None:
+                parse_result = await parse_history_params(db, height_param, time_param)
+                if isinstance(parse_result, JSONResponse):
+                    return parse_result
+                height, block_timestamp = parse_result
+                if height != cursor_height:
+                    return JSONResponse({"error": "Cursor does not match requested height"}, status_code=400)
+            else:
+                height = cursor_height
+                block_timestamp = await db.get_block_timestamp_by_height(height)
+                if block_timestamp is None:
+                    return JSONResponse({"error": "Invalid cursor"}, status_code=400)
+        else:
+            parse_result = await parse_history_params(db, height_param, time_param)
+            if isinstance(parse_result, JSONResponse):
+                return parse_result
+            height, block_timestamp = parse_result
+
+        view_height = height
+        mapping_data = await db.get_mapping_key_value_at_height(program_id, mapping, view_height, count, cursor_key)
+        if mapping_data[2] is not None and mapping_data[2] != height:
+            block_timestamp = await db.get_block_timestamp_by_height(mapping_data[2])
+            if block_timestamp is None:
+                return JSONResponse({"error": "Internal error: block missing"}, status_code=500)
+            height = mapping_data[2]
+        res: list[dict[str, str]] = []
+        for key_id, item in mapping_data[0].items():
+            res.append({
+                "key": str(item["key"]),
+                "value": str(item["value"]),
+            })
+        return JSONResponse({
+            "result": res,
+            "cursor": f"{view_height}:{mapping_data[1]}" if mapping_data[1] else 0,
+            "height": height,
+            "timestamp": block_timestamp,
+        })
 
     else:
         count = int(request.query_params.get("count", 50))

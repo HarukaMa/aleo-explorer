@@ -198,6 +198,81 @@ class DatabaseMapping(DatabaseBase):
                     await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
                     raise
 
+    async def get_mapping_key_value_at_height(
+        self, program_id: str, mapping: str, height: int, count: int, cursor_key_id: Optional[str] = None
+    ) -> tuple[dict[Field, Any], str, Optional[int]]:
+        async with self.pool.connection() as conn:
+            async with conn.cursor() as cur:
+                try:
+                    if program_id == "credits.aleo" and mapping in ["committee", "bonded", "delegated"]:
+                        # noinspection SqlResolve
+                        query = psycopg.sql.SQL(
+                            "SELECT height, content FROM {} WHERE height <= %s ORDER BY height DESC LIMIT 1"
+                        ).format(psycopg.sql.Identifier(f"mapping_{mapping}_history"))
+                        await cur.execute(query, (height,))
+                        if (res := await cur.fetchone()) is None:
+                            return {}, "", None
+                        mapping_data: dict[str, dict[str, str]] = res["content"]
+                        items = sorted(mapping_data.items(), key=lambda x: x[0])
+                        if cursor_key_id:
+                            items = [(k, v) for k, v in items if k > cursor_key_id]
+                        has_more = len(items) > count
+                        items = items[:count]
+
+                        def transform_history(d: dict[str, str]):
+                            return {
+                                "key": Plaintext.load(BytesIO(bytes.fromhex(d["key"]))),
+                                "value": Value.load(BytesIO(bytes.fromhex(d["value"]))),
+                            }
+
+                        next_cursor = items[-1][0] if has_more and items else ""
+                        return {
+                            Field.loads(x[0]): transform_history(x[1]) for x in items
+                        }, next_cursor, res["height"]
+                    else:
+                        await cur.execute(
+                            "SELECT id FROM mapping WHERE program_id = %s AND mapping = %s",
+                            (program_id, mapping)
+                        )
+                        if (mapping_res := await cur.fetchone()) is None:
+                            return {}, "", None
+                        params: list[Any] = [mapping_res["id"], height]
+                        cursor_clause = ""
+                        if cursor_key_id:
+                            cursor_clause = "AND mh.key_id > %s "
+                            params.append(cursor_key_id)
+                        params.append(count + 1)
+                        await cur.execute(
+                            "SELECT mh.key_id, mh.key, mh.value FROM ("
+                            "    SELECT DISTINCT ON (mh.key_id) mh.key_id, mh.key, mh.value "
+                            "    FROM mapping_history mh "
+                            "    WHERE mh.mapping_id = %s AND mh.height <= %s "
+                            + cursor_clause +
+                            "    ORDER BY mh.key_id, mh.height DESC, mh.id DESC"
+                            ") mh "
+                            "WHERE mh.value IS NOT NULL "
+                            "ORDER BY mh.key_id "
+                            "LIMIT %s",
+                            params
+                        )
+                        data = await cur.fetchall()
+                        has_more = len(data) > count
+                        data = data[:count]
+
+                        def transform(d: dict[str, Any]):
+                            return {
+                                "key": Plaintext.load(BytesIO(d["key"])),
+                                "value": Value.load(BytesIO(d["value"])),
+                            }
+
+                        next_cursor = data[-1]["key_id"] if has_more and data else ""
+                        return {
+                            Field.loads(x["key_id"]): transform(x) for x in data
+                        }, next_cursor, None
+                except Exception as e:
+                    await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
+                    raise
+
     async def get_mapping_key_count(self, program_id: str, mapping: str) -> int:
         async with self.pool.connection() as conn:
             async with conn.cursor() as cur:
