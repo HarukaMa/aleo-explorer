@@ -1110,7 +1110,7 @@ class DatabaseBlock(DatabaseBase):
             puzzle_solution = await cur.fetchone()
             if puzzle_solution is not None:
                 await cur.execute(
-                    "SELECT * FROM solution WHERE puzzle_solution_id = %s",
+                    "SELECT * FROM solution WHERE puzzle_solution_id = %s ORDER BY id",
                     (puzzle_solution["id"],)
                 )
                 solutions = await cur.fetchall()

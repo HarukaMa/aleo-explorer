@@ -33,6 +33,7 @@ class DatabaseMigrate(DatabaseBase):
             (15, self.migration_15_drop_unused_indexes),
             (16, self.migration_16_add_address_history_address_id_indexes),
             (17, self.migration_17_consolidate_indexes),
+            (18, self.migration_18_add_block_fetch_indexes),
         ]
 
         async with self.pool.connection() as conn:
@@ -285,3 +286,44 @@ class DatabaseMigrate(DatabaseBase):
         )
         await conn.execute("DROP INDEX IF EXISTS mapping_history_mapping_id_index")
         await conn.execute("DROP INDEX IF EXISTS mapping_history_key_id_index")
+
+    @staticmethod
+    async def migration_18_add_block_fetch_indexes(conn: psycopg.AsyncConnection[DictRow]):
+        # applied concurrently on live databases before this migration was recorded
+        # re-apply get_confirmed_transactions with ordered transaction index
+        await conn.execute(cast(LiteralString, open("db/migrate_9.sql").read()))
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS transition_input_dynamic_record_transition_input_id_index "
+            "ON transition_input_dynamic_record (transition_input_id)"
+        )
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS transition_input_record_with_dynamic_id_transition_input_id_index "
+            "ON transition_input_record_with_dynamic_id (transition_input_id)"
+        )
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS transition_input_external_record_with_dynamic_id_transition_input_id_index "
+            "ON transition_input_external_record_with_dynamic_id (transition_input_id)"
+        )
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS transition_output_dynamic_record_transition_output_id_index "
+            "ON transition_output_dynamic_record (transition_output_id)"
+        )
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS transition_output_record_with_dynamic_id_transition_output_id_index "
+            "ON transition_output_record_with_dynamic_id (transition_output_id)"
+        )
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS transition_output_external_record_with_dynamic_id_transition_output_id_index "
+            "ON transition_output_external_record_with_dynamic_id (transition_output_id)"
+        )
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS confirmed_transaction_block_id_idx "
+            "ON confirmed_transaction (block_id, \"index\")"
+        )
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS solution_puzzle_solution_id_idx "
+            "ON solution (puzzle_solution_id, id)"
+        )
+        await conn.execute("DROP INDEX IF EXISTS confirmed_transaction_block_id_index")
+        await conn.execute("DROP INDEX IF EXISTS solution_puzzle_solution_id_index")
+        await conn.execute("DROP INDEX IF EXISTS committee_history_member_address_index")

@@ -10,7 +10,7 @@ declare
     confirmed_transaction_db_id confirmed_transaction.id%type;
 begin
     for confirmed_transaction_db_id, confirmed_transaction_type, index, reject_reason in
-        select t.id, t.type, t.index, t.reject_reason from confirmed_transaction t where t.block_id = block_db_id
+        select t.id, t.type, t.index, t.reject_reason from confirmed_transaction t where t.block_id = block_db_id order by t.index
         loop
             confirmed_transaction_id := confirmed_transaction_db_id;
             select t.id, t.transaction_id, t.type from transaction t where t.confirmed_transaction_id = confirmed_transaction_db_id into transaction_db_id, transaction_id, transaction_type;
