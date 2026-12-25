@@ -35,7 +35,7 @@ async def index_route(request: Request):
         db.get_current_validator_count(),
         db.get_network_participation_rate(),
         out_of_sync_check(request.app.state.session, db),
-        db.get_latest_block(),
+        db.get_latest_block_summary(),
     )
     ctx = {
         "latest_block": latest_block,

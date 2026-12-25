@@ -25,12 +25,12 @@ async def get_summary(db: Database):
     network_speed = await db.get_network_speed()
     validators = await db.get_current_validator_count()
     participation_rate = await db.get_network_participation_rate()
-    block = await db.get_latest_block()
+    block = await db.get_latest_block_summary()
     summary = {
-        "latest_height": block.height,
-        "latest_timestamp": block.header.metadata.timestamp,
-        "proof_target": block.header.metadata.proof_target,
-        "coinbase_target": block.header.metadata.coinbase_target,
+        "latest_height": block["height"],
+        "latest_timestamp": block["timestamp"],
+        "proof_target": block["proof_target"],
+        "coinbase_target": block["coinbase_target"],
         "network_speed": network_speed,
         "validators": validators,
         "participation_rate": participation_rate,

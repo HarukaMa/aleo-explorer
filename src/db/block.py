@@ -1317,6 +1317,19 @@ class DatabaseBlock(DatabaseBase):
                     await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
                     raise
 
+    async def get_latest_block_summary(self) -> dict[str, Any]:
+        async with self.pool.connection() as conn:
+            async with conn.cursor() as cur:
+                try:
+                    await cur.execute("SELECT height, timestamp, proof_target, coinbase_target FROM block ORDER BY height DESC LIMIT 1")
+                    result = await cur.fetchone()
+                    if result is None:
+                        raise RuntimeError("no blocks in database")
+                    return result
+                except Exception as e:
+                    await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
+                    raise
+
     async def get_latest_coinbase_target(self) -> int:
         async with self.pool.connection() as conn:
             async with conn.cursor() as cur:

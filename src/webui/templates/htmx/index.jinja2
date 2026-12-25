@@ -14,7 +14,7 @@
                 <div class="cell large-auto ticker-cell">
                     <div class="grid-y ticker-cell-content">
                         <div class="cell ticker-cell-title">Latest block</div>
-                        <div class="cell auto ticker-cell-data">{{ latest_block.header.metadata.height | format_number | safe }}</div>
+                        <div class="cell auto ticker-cell-data">{{ latest_block.height | format_number | safe }}</div>
                     </div>
                 </div>
                 <div class="cell large-auto ticker-cell">
@@ -26,13 +26,13 @@
                 <div class="cell large-auto ticker-cell">
                     <div class="grid-y ticker-cell-content">
                         <div class="cell ticker-cell-title">Proof target</div>
-                        <div class="cell auto ticker-cell-data">{{ latest_block.header.metadata.proof_target | format_number | safe }}</div>
+                        <div class="cell auto ticker-cell-data">{{ latest_block.proof_target | format_number | safe }}</div>
                     </div>
                 </div>
                 <div class="cell large-auto ticker-cell">
                     <div class="grid-y ticker-cell-content">
                         <div class="cell ticker-cell-title">Coinbase target</div>
-                        <div class="cell auto ticker-cell-data">{{ latest_block.header.metadata.coinbase_target | format_number | safe }}</div>
+                        <div class="cell auto ticker-cell-data">{{ latest_block.coinbase_target | format_number | safe }}</div>
                     </div>
                 </div>
             </div>
