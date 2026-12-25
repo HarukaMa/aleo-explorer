@@ -293,6 +293,8 @@ class DatabaseProgram(DatabaseBase):
                             edition_filter += "AND b.height <= %s AND (b.height, ct.index) < (%s, %s) "
                             params.extend([upper[0], *upper])
                     params.extend([end - start, start])
+                    # transitions are inserted in block and transaction order, so ts.id DESC matches the old
+                    # height/index/id order and walks the (program_id, id) index backwards
                     await cur.execute(
                         "SELECT b.height, b.timestamp, ts.transition_id, ts.function_name, ct.type "
                         "FROM transition ts "
@@ -302,7 +304,7 @@ class DatabaseProgram(DatabaseBase):
                         "JOIN block b on ct.block_id = b.id "
                         "WHERE ts.program_id = %s "
                         f"{edition_filter}"
-                        "ORDER BY b.height DESC, ct.index DESC, ts.id DESC "
+                        "ORDER BY ts.id DESC "
                         "LIMIT %s OFFSET %s",
                         params
                     )

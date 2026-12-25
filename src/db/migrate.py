@@ -34,6 +34,7 @@ class DatabaseMigrate(DatabaseBase):
             (16, self.migration_16_add_address_history_address_id_indexes),
             (17, self.migration_17_consolidate_indexes),
             (18, self.migration_18_add_block_fetch_indexes),
+            (19, self.migration_19_transition_program_id_id_index),
         ]
 
         async with self.pool.connection() as conn:
@@ -327,3 +328,12 @@ class DatabaseMigrate(DatabaseBase):
         await conn.execute("DROP INDEX IF EXISTS confirmed_transaction_block_id_index")
         await conn.execute("DROP INDEX IF EXISTS solution_puzzle_solution_id_index")
         await conn.execute("DROP INDEX IF EXISTS committee_history_member_address_index")
+
+    @staticmethod
+    async def migration_19_transition_program_id_id_index(conn: psycopg.AsyncConnection[DictRow]):
+        # applied concurrently on live databases before this migration was recorded
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS transition_program_id_id_index "
+            "ON transition USING btree (program_id, id)"
+        )
+        await conn.execute("DROP INDEX IF EXISTS transition_program_id_index")
