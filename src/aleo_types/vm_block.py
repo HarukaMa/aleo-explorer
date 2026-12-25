@@ -3486,10 +3486,10 @@ class ConfirmedTransaction(EnumBaseSerialize, RustEnum, Serializable, JSONSerial
         import aleo_explorer_rust
         from node import Network
         if block_height is None:
-            block = await db.get_block_from_transaction_id(str(self.transaction.id))
-            if block is None:
+            info = await db.get_block_info_by_transaction_id(str(self.transaction.id))
+            if info is None:
                 raise RuntimeError("transaction block not found")
-            block_height = int(block.height)
+            block_height = int(info["height"])
 
         if isinstance(self, AcceptedDeploy):
             tx = self.transaction

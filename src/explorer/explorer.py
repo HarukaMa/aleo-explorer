@@ -173,14 +173,14 @@ class Explorer:
             self.dev_mode = True
 
         if await self.db.get_latest_height() is not None:
-            db_genesis = await self.db.get_block_by_height(0)
+            db_genesis = await self.db.get_block_header_by_height(0)
             if db_genesis is None:
                 return
             if self.dev_mode:
                 genesis_block = Network.dev_genesis_block
             else:
                 genesis_block = Network.genesis_block
-            if db_genesis.header.transactions_root != genesis_block.header.transactions_root:
+            if db_genesis.transactions_root != genesis_block.header.transactions_root:
                 await self.clear_database()
 
     async def clear_database(self):
