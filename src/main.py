@@ -2,6 +2,8 @@ import asyncio
 import decimal
 import gc
 import platform
+import signal
+from types import FrameType
 
 from dotenv import load_dotenv
 
@@ -30,8 +32,31 @@ async def main():
     decimal.getcontext().prec = 80
     e = Explorer()
     e.start()
-    while True:
-        await asyncio.sleep(3600)
+    loop = asyncio.get_running_loop()
+    stop_event = asyncio.Event()
+
+    def signal_handler(_signum: int, _frame: FrameType | None) -> None:
+        loop.call_soon_threadsafe(stop_event.set)
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop_event.set)
+        except NotImplementedError:
+            try:
+                signal.signal(sig, signal_handler)
+            except (ValueError, OSError):
+                pass
+
+    try:
+        await stop_event.wait()
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        pass
+    finally:
+        print("shutting down...")
+        try:
+            await asyncio.wait_for(e.stop(), timeout=10)
+        except (asyncio.TimeoutError, asyncio.CancelledError, KeyboardInterrupt):
+            pass
 
 
 if __name__ == "__main__":

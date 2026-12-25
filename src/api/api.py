@@ -1,8 +1,9 @@
 import asyncio
+import contextlib
 import logging
 import os
 import time
-from typing import Any
+from typing import Any, Iterator
 
 import aiohttp
 import uvicorn
@@ -31,6 +32,10 @@ class UvicornServer(uvicorn.Server):
 
     def install_signal_handlers(self):
         pass
+
+    @contextlib.contextmanager
+    def capture_signals(self) -> Iterator[None]:
+        yield
 
 async def status_route(request: Request):
     session = request.app.state.session
@@ -99,7 +104,7 @@ app = Starlette(
 )
 
 
-async def run():
+async def run(stop_event: asyncio.Event | None = None):
     host = os.environ.get("API_HOST", "127.0.0.1")
     port = int(os.environ.get("API_PORT", 8001))
     config = uvicorn.Config(
@@ -109,6 +114,21 @@ async def run():
     logging.getLogger("uvicorn.access").handlers = []
     server = UvicornServer(config=config)
 
-    await server.serve()
-    while True:
-        await asyncio.sleep(3600)
+    watcher: asyncio.Task[None] | None = None
+    if stop_event is not None:
+        event = stop_event
+
+        async def watch_stop() -> None:
+            await event.wait()
+            server.should_exit = True
+
+        watcher = asyncio.create_task(watch_stop())
+    try:
+        await server.serve()
+    finally:
+        if watcher is not None:
+            watcher.cancel()
+            try:
+                await watcher
+            except asyncio.CancelledError:
+                pass

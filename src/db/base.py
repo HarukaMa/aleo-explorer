@@ -55,3 +55,7 @@ class DatabaseBase:
             return
         await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseConnected, None))
 
+    async def close(self) -> None:
+        if hasattr(self, "pool"):
+            await self.pool.close(timeout=2.0)
+

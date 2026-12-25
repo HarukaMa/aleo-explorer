@@ -21,6 +21,8 @@ class Explorer:
 
     def __init__(self):
         self.task = None
+        self.stop_event = asyncio.Event()
+        self.server_tasks: list[asyncio.Task[None]] = []
         self.message_queue: asyncio.Queue[Message] = asyncio.Queue()
         self.node = None
         self.db = Database(server=os.environ["DB_HOST"], user=os.environ["DB_USER"], password=os.environ["DB_PASS"],
@@ -34,6 +36,26 @@ class Explorer:
 
     def start(self):
         self.task = asyncio.create_task(self.main_loop())
+
+    async def stop(self) -> None:
+        self.stop_event.set()
+        if self.node is not None:
+            await self.node.shutdown()
+        if self.task is not None and not self.task.done():
+            self.task.cancel()
+            try:
+                await self.task
+            except asyncio.CancelledError:
+                pass
+        pending = [task for task in self.server_tasks if not task.done()]
+        if pending:
+            try:
+                await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), timeout=5)
+            except asyncio.TimeoutError:
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
+        await self.db.close()
 
     async def message(self, msg: Message):
         await self.message_queue.put(msg)
@@ -93,9 +115,11 @@ class Explorer:
                 raise ValueError("no block in database")
             self.latest_block_hash = latest_block_hash
             print(f"latest height: {self.latest_height}")
-            _ = asyncio.create_task(webapi.run())
-            _ = asyncio.create_task(webui.run())
-            _ = asyncio.create_task(api.run())
+            self.server_tasks = [
+                asyncio.create_task(webapi.run(self.stop_event)),
+                asyncio.create_task(webui.run(self.stop_event)),
+                asyncio.create_task(api.run(self.stop_event)),
+            ]
             if rocksdb_dir := os.environ.get("SYNC_ROCKSDB"):
                 self.sync_from_rocksdb(rocksdb_dir)
                 node_sync = False

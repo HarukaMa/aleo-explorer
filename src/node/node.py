@@ -22,7 +22,7 @@ class Node:
     def __init__(self, node_sync: bool, explorer_message: Callable[[explorer.Message], Awaitable[None]], explorer_request: Callable[[explorer.ExplorerRequest], Awaitable[Any]]):
         self.reader: Optional[StreamReader] = None
         self.writer: Optional[StreamWriter] = None
-        self.worker_task: asyncio.Task[None]
+        self.worker_task: asyncio.Task[None] | None = None
         self.explorer_message = explorer_message
         self.explorer_request = explorer_request
 
@@ -41,14 +41,19 @@ class Node:
         self.block_requests_deadline = float('inf')
         self.ping_task = None
         self.is_syncing = False
+        self.stopping = False
         # self.light_node_state = light_node_state
 
     async def connect(self, ip: str, port: int):
+        if self.stopping:
+            return
         self.node_port = port
         self.node_ip = ip
         self.worker_task = asyncio.create_task(self.worker(ip, port))
 
     async def worker(self, host: str, port: int):
+        if self.stopping:
+            return
         try:
             source_ip = os.environ.get("SOURCE_IP")
             local_addr = (source_ip, 0) if source_ip else None
@@ -328,5 +333,34 @@ class Node:
         self.is_syncing = False
         if self.ping_task is not None:
             self.ping_task.cancel()
+        if self.stopping:
+            return
         await asyncio.sleep(11)
         self.worker_task = asyncio.create_task(self.worker(self.node_ip, self.node_port))
+
+    async def shutdown(self) -> None:
+        self.stopping = True
+        if self.ping_task is not None:
+            self.ping_task.cancel()
+        if self.worker_task is not None:
+            self.worker_task.cancel()
+        if self.ping_task is not None:
+            try:
+                await self.ping_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
+        if self.worker_task is not None:
+            try:
+                await self.worker_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                pass
+        if self.writer is not None and not self.writer.is_closing():
+            self.writer.close()
+            try:
+                await asyncio.wait_for(self.writer.wait_closed(), timeout=1)
+            except Exception:
+                pass
