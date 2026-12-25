@@ -88,12 +88,23 @@ async def startup():
     app.state.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=1))
     set_thread_title("aleo-explorer: api")
 
+async def shutdown() -> None:
+    # noinspection PyUnresolvedReferences
+    session = getattr(app.state, "session", None)
+    if session is not None:
+        await session.close()
+    # noinspection PyUnresolvedReferences
+    db = getattr(app.state, "db", None)
+    if db is not None:
+        await db.close()
+
 log_format = '\033[92mAPI\033[0m: \033[94m%(client_addr)s\033[0m - - %(t)s \033[96m"%(request_line)s"\033[0m \033[93m%(s)s\033[0m %(B)s "%(f)s" "%(a)s" %(L)s'
 # noinspection PyTypeChecker
 app = Starlette(
     debug=True if os.environ.get("DEBUG") else False,
     routes=routes,
     on_startup=[startup],
+    on_shutdown=[shutdown],
     middleware=[
         Middleware(AccessLoggerMiddleware, format=log_format, logger_name="api"),
         Middleware(CORSMiddleware, allow_origins=['*']),

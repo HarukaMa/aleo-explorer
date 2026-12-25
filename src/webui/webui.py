@@ -179,12 +179,23 @@ async def startup():
     app.state.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=1))
     set_thread_title("aleo-explorer: webui")
 
+async def shutdown() -> None:
+    # noinspection PyUnresolvedReferences
+    session = getattr(app.state, "session", None)
+    if session is not None:
+        await session.close()
+    # noinspection PyUnresolvedReferences
+    db = getattr(app.state, "db", None)
+    if db is not None:
+        await db.close()
+
 log_format = '\033[92mACCESS\033[0m: \033[94m%(client_addr)s\033[0m - - %(t)s \033[96m"%(request_line)s"\033[0m \033[93m%(s)s\033[0m %(B)s "%(f)s" "%(a)s" %(L)s \033[95m%(htmx)s\033[0m'
 # noinspection PyTypeChecker
 app = Starlette(
     debug=True if os.environ.get("DEBUG") else False,
     routes=routes,
     on_startup=[startup],
+    on_shutdown=[shutdown],
     exception_handlers=exc_handlers,
     middleware=[
         Middleware(AccessLoggerMiddleware, format=log_format, logger_name="webui"),

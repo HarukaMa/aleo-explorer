@@ -141,6 +141,14 @@ class LightNodeState:
                 self.nodes[k].close_outdated()
                 del self.nodes[k]
 
+    async def shutdown(self) -> None:
+        await self.listener.stop()
+        nodes = list(self.nodes.values())
+        if nodes:
+            await asyncio.gather(*(node.shutdown() for node in nodes), return_exceptions=True)
+        self.nodes.clear()
+        self.states.clear()
+
 class LightNode:
     def __init__(self, state: LightNodeState, is_incoming: bool = False):
         self.state = state
@@ -379,6 +387,32 @@ class LightNode:
         if self.aiohttp_session is not None:
             await self.aiohttp_session.close()
 
+    async def shutdown(self) -> None:
+        tasks: list[asyncio.Task[None]] = []
+        for task in (self.worker_task, self.ping_task):
+            if task is not None:
+                task.cancel()
+                tasks.append(task)
+        self.worker_task = None
+        self.ping_task = None
+        if self.writer is not None:
+            if not self.writer.is_closing():
+                self.writer.close()
+            try:
+                await asyncio.wait_for(self.writer.wait_closed(), timeout=1)
+            except (asyncio.TimeoutError, Exception):
+                pass
+        if self.aiohttp_session is not None and not self.aiohttp_session.closed:
+            try:
+                await self.aiohttp_session.close()
+            except (asyncio.CancelledError, Exception):
+                pass
+        for task in tasks:
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+
     def close_outdated(self):
         if self.worker_task is not None:
             self.worker_task.cancel()
@@ -407,6 +441,25 @@ class LightNodeListener:
     async def incoming(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter):
         node = LightNode(self.state, is_incoming=True)
         node.incoming(reader, writer)
+
+    async def stop(self) -> None:
+        task = self.listen_task
+        if task is None:
+            return
+        self.listen_task = None
+        if not task.done():
+            task.cancel()
+        server: Optional[asyncio.Server] = None
+        try:
+            server = await task
+        except (asyncio.CancelledError, Exception):
+            pass
+        if server is not None:
+            server.close()
+            try:
+                await server.wait_closed()
+            except (asyncio.CancelledError, Exception):
+                pass
 
 
 
