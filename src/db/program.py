@@ -210,33 +210,13 @@ class DatabaseProgram(DatabaseBase):
                     await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
                     raise
 
-    async def get_block_by_program_id(self, program_id: str, edition: int) -> Block | None:
-        async with self.pool.connection() as conn:
-            async with conn.cursor() as cur:
-                try:
-                    await cur.execute(
-                        "SELECT height FROM transaction tx "
-                        "JOIN transaction_deploy td on tx.id = td.transaction_id "
-                        "JOIN program p on td.id = p.transaction_deploy_id "
-                        "JOIN confirmed_transaction ct on ct.id = tx.confirmed_transaction_id "
-                        "JOIN block b on ct.block_id = b.id "
-                        "WHERE p.program_id = %s and p.edition = %s",
-                        (program_id, edition)
-                    )
-                    height = await cur.fetchone()
-                    if height is None:
-                        return None
-                    return await cast("Database", self).get_block_by_height(height["height"])
-                except Exception as e:
-                    await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
-                    raise
-
     async def get_deploy_info_by_program_id(self, program_id: str, edition: int) -> dict[str, Any] | None:
         async with self.pool.connection() as conn:
             async with conn.cursor() as cur:
                 try:
                     await cur.execute(
-                        "SELECT b.height, b.timestamp, t.transaction_id FROM block b "
+                        "SELECT b.height, b.timestamp, t.transaction_id, ct.index AS transaction_index, "
+                        "p.owner, p.signature FROM block b "
                         "JOIN confirmed_transaction ct on b.id = ct.block_id "
                         "JOIN transaction t on ct.id = t.confirmed_transaction_id "
                         "JOIN transaction_deploy td on t.id = td.transaction_id "

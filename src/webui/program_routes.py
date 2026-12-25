@@ -8,8 +8,7 @@ from starlette.requests import Request
 from starlette.responses import RedirectResponse
 
 import disasm.aleo
-from aleo_types import DeployTransaction, Deployment, Program, \
-    AcceptedDeploy
+from aleo_types import Program
 from db import Database
 from .template import htmx_template
 from .utils import function_signature, out_of_sync_check
@@ -64,25 +63,23 @@ async def program_route(request: Request):
     if edition < 0:
         raise HTTPException(status_code=400, detail="Invalid edition")
 
-    block = await db.get_block_by_program_id(program_id, edition)
-    if block:
-        transaction: DeployTransaction | None = None
-        for ct in block.transactions:
-            if isinstance(ct, AcceptedDeploy):
-                tx = ct.transaction
-                if isinstance(tx, DeployTransaction) and str(tx.deployment.program.id) == program_id:
-                    transaction = tx
-                    break
-        if transaction is None:
-            raise HTTPException(status_code=550, detail="Deploy transaction not found")
-        deployment: Deployment = transaction.deployment
-        program: Program = deployment.program
+    deploy_info = await db.get_deploy_info_by_program_id(program_id, edition)
+    program_bytes = await db.get_program(program_id, edition)
+    if not program_bytes:
+        raise HTTPException(status_code=404, detail="Program not found")
+    program = Program.load(BytesIO(program_bytes))
+    if deploy_info is not None:
+        transaction_id: Optional[str] = str(deploy_info["transaction_id"])
+        owner: Optional[str] = deploy_info["owner"]
+        if owner is not None:
+            owner = str(owner)
+        signature: Optional[str] = deploy_info["signature"]
+        if signature is not None:
+            signature = str(signature)
     else:
-        program_bytes = await db.get_program(program_id, edition)
-        if not program_bytes:
-            raise HTTPException(status_code=404, detail="Program not found")
-        program = Program.load(BytesIO(program_bytes))
-        transaction = None
+        transaction_id = None
+        owner = None
+        signature = None
     functions: list[str] = []
     for f in program.functions.keys():
         functions.append((await function_signature(db, str(program.id), str(f), edition)).split("/", 1)[-1])
@@ -118,18 +115,11 @@ async def program_route(request: Request):
         "address": address,
         "sync_info": sync_info,
     }
-    if transaction:
-        ctx.update({
-            "transaction_id": str(transaction.id),
-            "owner": str(transaction.owner.address),
-            "signature": str(transaction.owner.signature),
-        })
-    else:
-        ctx.update({
-            "transaction_id": None,
-            "owner": None,
-            "signature": None,
-        })
+    ctx.update({
+        "transaction_id": transaction_id,
+        "owner": owner,
+        "signature": signature,
+    })
     return ctx, {'Cache-Control': 'public, max-age=15'}
 
 

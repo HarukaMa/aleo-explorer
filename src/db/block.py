@@ -305,34 +305,6 @@ class DatabaseBlock(DatabaseBase):
                     await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
                     raise
 
-    async def get_block_from_transition_id(self, transition_id: TransitionID | str) -> Block | None:
-        async with self.pool.connection() as conn:
-            async with conn.cursor() as cur:
-                try:
-                    await cur.execute(
-                        "SELECT tx.transaction_id FROM transaction tx "
-                        "JOIN transaction_execute te ON tx.id = te.transaction_id "
-                        "JOIN transition ts ON te.id = ts.transaction_execute_id "
-                        "WHERE ts.transition_id = %s",
-                        (str(transition_id),)
-                    )
-                    transaction_id = await cur.fetchone()
-                    if transaction_id is None:
-                        await cur.execute(
-                            "SELECT tx.transaction_id FROM transaction tx "
-                            "JOIN fee ON tx.id = fee.transaction_id "
-                            "JOIN transition ts ON fee.id = ts.fee_id "
-                            "WHERE ts.transition_id = %s",
-                            (str(transition_id),)
-                        )
-                        transaction_id = await cur.fetchone()
-                    if transaction_id is None:
-                        return None
-                    return await self.get_block_from_transaction_id(transaction_id["transaction_id"])
-                except Exception as e:
-                    await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
-                    raise
-
     async def get_block_from_timestamp(self, timestamp: int) -> Block | None:
         async with self.pool.connection() as conn:
             async with conn.cursor() as cur:

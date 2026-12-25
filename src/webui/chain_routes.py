@@ -553,68 +553,51 @@ async def transition_route(request: Request):
     ts_id = request.query_params.get("id")
     if ts_id is None:
         raise HTTPException(status_code=400, detail="Missing transition id")
-    block = await db.get_block_from_transition_id(ts_id)
-    if block is None:
+    transition = await db.get_transition(ts_id)
+    if transition is None:
         raise HTTPException(status_code=404, detail="Transition not found")
-
-    transaction_id = None
-    transition = None
-    state = ""
-    for ct in block.transactions:
-        if transition is not None:
-            break
-        match ct:
-            case AcceptedDeploy():
-                tx = ct.transaction
-                if not isinstance(tx, DeployTransaction):
-                    raise HTTPException(status_code=550, detail="Database inconsistent")
-                state = "Accepted"
-                fee = cast(Fee, tx.fee)
-                if str(fee.transition.id) == ts_id:
-                    transition = fee.transition
-                    transaction_id = tx.id
-                    break
-            case AcceptedExecute():
-                tx = ct.transaction
-                if not isinstance(tx, ExecuteTransaction):
-                    raise HTTPException(status_code=550, detail="Database inconsistent")
-                state = "Accepted"
-                for ts in tx.execution.transitions:
-                    if str(ts.id) == ts_id:
-                        transition = ts
-                        transaction_id = tx.id
-                        break
-                fee = cast(Option[Fee], tx.fee).value
-                if transaction_id is None and fee is not None:
-                    ts = fee.transition
-                    if str(ts.id) == ts_id:
-                        transition = ts
-                        transaction_id = tx.id
-                        break
-            case RejectedExecute():
-                tx = ct.transaction
-                if not isinstance(tx, FeeTransaction):
-                    raise HTTPException(status_code=550, detail="Database inconsistent")
-                fee = cast(Fee, tx.fee)
-                if str(fee.transition.id) == ts_id:
-                    transition = fee.transition
-                    transaction_id = tx.id
-                    state = "Accepted"
-                else:
-                    rejected = ct.rejected
-                    if not isinstance(rejected, RejectedExecution):
-                        raise HTTPException(status_code=550, detail="Database inconsistent")
-                    for ts in rejected.execution.transitions:
-                        if str(ts.id) == ts_id:
-                            transition = ts
-                            transaction_id = tx.id
-                            state = "Rejected"
-                            break
-            case _:
-                raise HTTPException(status_code=550, detail="Not implemented")
-    if transaction_id is None:
-        raise HTTPException(status_code=550, detail="Transition not found in block")
-    transition = cast(Transition, transition)
+    transaction_context = await db.get_transaction_context_from_transition_id(ts_id)
+    if transaction_context is None or transaction_context["height"] is None or transaction_context["index"] is None:
+        raise HTTPException(status_code=404, detail="Transition not found")
+    transaction_id = transaction_context["transaction_id"]
+    confirmed = await db.get_confirmed_transaction(transaction_id)
+    if confirmed is None:
+        raise HTTPException(status_code=550, detail="Database inconsistent")
+    if isinstance(confirmed, AcceptedDeploy):
+        tx = confirmed.transaction
+        if not isinstance(tx, DeployTransaction):
+            raise HTTPException(status_code=550, detail="Database inconsistent")
+        fee = cast(Fee, tx.fee)
+        if str(fee.transition.id) != ts_id:
+            raise HTTPException(status_code=550, detail="Transition not found in block")
+        state = "Accepted"
+    elif isinstance(confirmed, AcceptedExecute):
+        tx = confirmed.transaction
+        if not isinstance(tx, ExecuteTransaction):
+            raise HTTPException(status_code=550, detail="Database inconsistent")
+        state = "Accepted"
+        fee = cast(Option[Fee], tx.fee).value
+        found = any(str(ts.id) == ts_id for ts in tx.execution.transitions)
+        if not found and fee is not None:
+            found = str(fee.transition.id) == ts_id
+        if not found:
+            raise HTTPException(status_code=550, detail="Transition not found in block")
+    elif isinstance(confirmed, RejectedExecute):
+        tx = confirmed.transaction
+        if not isinstance(tx, FeeTransaction):
+            raise HTTPException(status_code=550, detail="Database inconsistent")
+        fee = cast(Fee, tx.fee)
+        if str(fee.transition.id) == ts_id:
+            state = "Accepted"
+        else:
+            rejected = confirmed.rejected
+            if not isinstance(rejected, RejectedExecution):
+                raise HTTPException(status_code=550, detail="Database inconsistent")
+            if not any(str(ts.id) == ts_id for ts in rejected.execution.transitions):
+                raise HTTPException(status_code=550, detail="Transition not found in block")
+            state = "Rejected"
+    else:
+        raise HTTPException(status_code=550, detail="Not implemented")
 
     program_id = transition.program_id
     function_name = transition.function_name

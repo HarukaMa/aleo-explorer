@@ -5,7 +5,7 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 
 import disasm.aleo
-from aleo_types import DeployTransaction, Program, Deployment, AcceptedDeploy
+from aleo_types import Program
 from db import Database
 from webapi.utils import public_cache_seconds, CJSONResponse, function_signature
 from webui.classes import UIAddress
@@ -94,28 +94,23 @@ async def program_route(request: Request) -> CJSONResponse:
     if program_id is None:
         return CJSONResponse({"error": "Missing program id"}, status_code=400)
     edition, latest_edition, editions = await _resolve_program_edition(request, db, program_id)
-    block = await db.get_block_by_program_id(program_id, edition)
-    if block:
-        transaction: DeployTransaction | None = None
-        transaction_index: int | None = None
-        for ct in block.transactions:
-            if isinstance(ct, AcceptedDeploy):
-                tx = ct.transaction
-                if isinstance(tx, DeployTransaction) and str(tx.deployment.program.id) == program_id:
-                    transaction = tx
-                    transaction_index = int(ct.index)
-                    break
-        if transaction is None:
-            raise HTTPException(status_code=550, detail="Deploy transaction not found")
-        deployment: Deployment = transaction.deployment
-        program: Program = deployment.program
+    deploy_info = await db.get_deploy_info_by_program_id(program_id, edition)
+    program_bytes = await db.get_program(program_id, edition)
+    if not program_bytes:
+        raise HTTPException(status_code=404, detail="Program not found")
+    program = Program.load(BytesIO(program_bytes))
+    if deploy_info is not None:
+        transaction_id: str | None = str(deploy_info["transaction_id"])
+        owner: str | None = deploy_info["owner"]
+        if owner is not None:
+            owner = str(owner)
+        signature: str | None = deploy_info["signature"]
+        if signature is not None:
+            signature = str(signature)
     else:
-        program_bytes = await db.get_program(program_id, edition)
-        if not program_bytes:
-            raise HTTPException(status_code=404, detail="Program not found")
-        program = Program.load(BytesIO(program_bytes))
-        transaction = None
-        transaction_index = None
+        transaction_id = None
+        owner = None
+        signature = None
     functions: list[str] = []
     for f in program.functions.keys():
         functions.append((await function_signature(db, str(program.id), str(f), edition)).split("/", 1)[-1])
@@ -129,11 +124,11 @@ async def program_route(request: Request) -> CJSONResponse:
     imports: list[dict[str, Any]] = []
     for imported in program.imports:
         imported_program_id = str(imported.program_id)
-        if block is not None and transaction_index is not None:
+        if deploy_info is not None:
             imported_edition = await db.get_program_edition_at_context(
                 imported_program_id,
-                int(block.height),
-                transaction_index,
+                int(deploy_info["height"]),
+                int(deploy_info["transaction_index"]),
             )
         else:
             imported_edition = await db.get_program_latest_edition(imported_program_id)
@@ -166,18 +161,11 @@ async def program_route(request: Request) -> CJSONResponse:
         "similar_count": await db.get_program_similar_count(program_id, edition),
         "address": address,
     }
-    if transaction:
-        result.update({
-            "transaction_id": str(transaction.id),
-            "owner": str(transaction.owner.address),
-            "signature": str(transaction.owner.signature),
-        })
-    else:
-        result.update({
-            "transaction_id": None,
-            "owner": None,
-            "signature": None,
-        })
+    result.update({
+        "transaction_id": transaction_id,
+        "owner": owner,
+        "signature": signature,
+    })
 
     result["resolved_addresses"] = \
         await UIAddress.resolve_recursive_detached(
