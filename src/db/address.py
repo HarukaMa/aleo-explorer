@@ -251,23 +251,26 @@ LIMIT 30
                 try:
                     await cur.execute(
                         "WITH last AS (SELECT timestamp FROM block ORDER BY height DESC LIMIT 1) "
-                        "SELECT b.height FROM solution s "
-                        "JOIN puzzle_solution ps ON s.puzzle_solution_id = ps.id "
-                        "JOIN block b ON ps.block_id = b.id "
-                        "WHERE timestamp > (SELECT timestamp FROM last) - %s",
+                        "SELECT b.id FROM block b, last "
+                        "WHERE b.timestamp > last.timestamp - %s",
                         (interval,)
                     )
-                    partial_solutions = await cur.fetchall()
-                    heights = list(map(lambda x: x['height'], partial_solutions))
-                    ref_heights = list(map(lambda x: x - 1, set(heights)))
+                    rows = await cur.fetchall()
+                    block_ids = [r["id"] for r in rows]
+                    if not block_ids:
+                        return 0
                     await cur.execute(
-                        "SELECT height, proof_target FROM block WHERE height = ANY(%s::bigint[])", (ref_heights,)
+                        "SELECT bp.proof_target, count(s.id) AS solution_count "
+                        "FROM puzzle_solution ps "
+                        "JOIN block b ON b.id = ps.block_id "
+                        "JOIN block bp ON bp.height = b.height - 1 "
+                        "JOIN solution s ON s.puzzle_solution_id = ps.id "
+                        "WHERE ps.block_id = ANY(%s::int[]) "
+                        "GROUP BY b.height, bp.proof_target",
+                        (block_ids,)
                     )
-                    ref_proof_targets = await cur.fetchall()
-                    ref_proof_target_dict = dict(map(lambda x: (x['height'], x['proof_target']), ref_proof_targets))
-                    total_solutions = 0
-                    for height in heights:
-                        total_solutions += ref_proof_target_dict[height - 1]
+                    rows = await cur.fetchall()
+                    total_solutions = sum((r["proof_target"] * r["solution_count"] for r in rows), 0)
                     return total_solutions / interval
                 except Exception as e:
                     await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
