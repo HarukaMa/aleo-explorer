@@ -151,9 +151,14 @@ async def mapping_value_list_route(request: Request, program_cache: dict[str, di
         return JSONResponse({"error": "Mapping not found"}, status_code=404)
 
     if version <= 1:
-        mapping_cache = await db.get_mapping_cache(program_id, mapping)
+        mapping_data = await db.get_mapping_key_value(program_id, mapping, 101, 0)
+        if len(mapping_data[0]) > 100:
+            return JSONResponse(
+                {"error": "Mapping has more than 100 values, use version 2 or newer for pagination"},
+                status_code=400,
+            )
         res_0: dict[str, dict[str, str]] = {}
-        for key_id, item in mapping_cache.items():
+        for key_id, item in mapping_data[0].items():
             res_0[str(key_id)] = {
                 "key": str(item["key"]),
                 "value": str(item["value"]),

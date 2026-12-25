@@ -165,7 +165,7 @@ class DatabaseMapping(DatabaseBase):
                         cursor = cursor + count if len(data) else 0
                         return {Field.loads(x["key_id"]): transform(x) for x in data}, cursor
                     else:
-                        cursor_clause = psycopg.sql.SQL("AND mv.id < {} ").format(psycopg.sql.Literal(cursor)) if cursor > 0 else psycopg.sql.SQL("")
+                        cursor_clause = psycopg.sql.SQL("    AND id > {} ").format(psycopg.sql.Literal(cursor)) if cursor > 0 else psycopg.sql.SQL("")
                         await cur.execute(
                             psycopg.sql.Composed([
                                 psycopg.sql.SQL(
