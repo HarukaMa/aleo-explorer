@@ -32,6 +32,7 @@ class DatabaseMigrate(DatabaseBase):
             (14, self.migration_14_recalculate_function_call_count_by_edition),
             (15, self.migration_15_drop_unused_indexes),
             (16, self.migration_16_add_address_history_address_id_indexes),
+            (17, self.migration_17_consolidate_indexes),
         ]
 
         async with self.pool.connection() as conn:
@@ -161,23 +162,23 @@ class DatabaseMigrate(DatabaseBase):
     @staticmethod
     async def migration_12_add_solution_puzzle_solution_id_index(conn: psycopg.AsyncConnection[DictRow]):
         await conn.execute(
-            "ALTER INDEX IF EXISTS explorer.solution_puzzle_solution_id_index "
+            "ALTER INDEX IF EXISTS solution_puzzle_solution_id_index "
             "RENAME TO solution_solution_id_index"
         )
         await conn.execute(
             "CREATE INDEX IF NOT EXISTS solution_puzzle_solution_id_index "
-            "ON explorer.solution (puzzle_solution_id)"
+            "ON solution (puzzle_solution_id)"
         )
 
     @staticmethod
     async def migration_13_add_chm_address_committee_id_index(conn: psycopg.AsyncConnection[DictRow]):
         await conn.execute(
             "CREATE INDEX IF NOT EXISTS committee_history_member_address_committee_id_index "
-            "ON explorer.committee_history_member (address, committee_id)"
+            "ON committee_history_member (address, committee_id)"
         )
         await conn.execute(
             "CREATE INDEX IF NOT EXISTS block_validator_validator_block_id_index "
-            "ON explorer.block_validator (validator, block_id)"
+            "ON block_validator (validator, block_id)"
         )
 
     @staticmethod
@@ -225,22 +226,62 @@ class DatabaseMigrate(DatabaseBase):
     @staticmethod
     async def migration_15_drop_unused_indexes(conn: psycopg.AsyncConnection[DictRow]):
         # content GINs: every snapshot holds nearly every key, so containment never narrows
-        await conn.execute("DROP INDEX IF EXISTS explorer.mapping_delegated_history_content_index")
-        await conn.execute("DROP INDEX IF EXISTS explorer.mapping_committee_history_content_index")
+        await conn.execute("DROP INDEX IF EXISTS mapping_delegated_history_content_index")
+        await conn.execute("DROP INDEX IF EXISTS mapping_committee_history_content_index")
         # blocks HOT updates on the per-block reward upsert
-        await conn.execute("DROP INDEX IF EXISTS explorer.address_stake_reward_stake_reward_index")
+        await conn.execute("DROP INDEX IF EXISTS address_stake_reward_stake_reward_index")
 
     @staticmethod
     async def migration_16_add_address_history_address_id_indexes(conn: psycopg.AsyncConnection[DictRow]):
         await conn.execute(
             "CREATE INDEX IF NOT EXISTS address_fee_history_address_id_index "
-            "ON explorer.address_fee_history (address, id)"
+            "ON address_fee_history (address, id)"
         )
         await conn.execute(
             "CREATE INDEX IF NOT EXISTS address_transfer_in_history_address_id_index "
-            "ON explorer.address_transfer_in_history (address, id)"
+            "ON address_transfer_in_history (address, id)"
         )
         await conn.execute(
             "CREATE INDEX IF NOT EXISTS address_transfer_out_history_address_id_index "
-            "ON explorer.address_transfer_out_history (address, id)"
+            "ON address_transfer_out_history (address, id)"
         )
+
+    @staticmethod
+    async def migration_17_consolidate_indexes(conn: psycopg.AsyncConnection[DictRow]):
+        # applied concurrently on live databases before this migration was recorded
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS mapping_value_mapping_id_id_index "
+            "ON mapping_value USING btree (mapping_id, id)"
+        )
+        await conn.execute("DROP INDEX IF EXISTS mapping_value_mapping_id_index")
+        await conn.execute("DROP INDEX IF EXISTS mapping_value_key_id_index")
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS program_owner_id_index "
+            "ON program USING btree (owner text_pattern_ops, id DESC)"
+        )
+        await conn.execute("DROP INDEX IF EXISTS program_owner_index")
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS block_aborted_transaction_id_transaction_id_index "
+            "ON block_aborted_transaction_id USING btree (transaction_id)"
+        )
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS solution_address_puzzle_solution_id_index "
+            "ON solution USING btree (address text_pattern_ops, puzzle_solution_id DESC)"
+        )
+        await conn.execute("DROP INDEX IF EXISTS solution_address_index")
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS address_puzzle_reward_history_address_id_index "
+            "ON address_puzzle_reward_history USING btree (address text_pattern_ops, id)"
+        )
+        await conn.execute("DROP INDEX IF EXISTS address_puzzle_reward_history_address_index")
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS address_transition_address_transition_id_index "
+            "ON address_transition USING btree (address text_pattern_ops, transition_id DESC)"
+        )
+        await conn.execute("DROP INDEX IF EXISTS address_transition_address_index")
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS mapping_history_mapping_id_key_id_id_index "
+            "ON mapping_history USING btree (mapping_id, key_id, id)"
+        )
+        await conn.execute("DROP INDEX IF EXISTS mapping_history_mapping_id_index")
+        await conn.execute("DROP INDEX IF EXISTS mapping_history_key_id_index")
