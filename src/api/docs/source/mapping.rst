@@ -99,76 +99,6 @@ List Mappings in Program
 List All Values in Mapping
 --------------------------
 
-.. http:get:: /v2/mapping/list_program_mapping_values/(program_id)/(mapping_id)
-
-      :query count: (optional) number of values to return (default: 50, max: 100), see remarks below
-      :query cursor: (optional) cursor for pagination
-      :>json int cursor: cursor for pagination
-      :>json list result: list of key-value pairs
-
-      List all values in a mapping.
-
-      This endpoint uses cursor-based pagination. The ``cursor`` parameter is optional. If not provided, the first page
-      will be returned. To get the next page, pass the ``cursor`` value returned in the ``cursor`` field of the response
-      to the next request.
-
-      **Remarks**: the ``count`` parameter doesn't guarantee the number of values returned if the mapping is
-      ``credits.aleo/bonded`` or ``credits.aleo/committee``, as those mapping values are stored in and directly queried
-      from Redis. Therefore, the response may contain more or less items than the provided ``count`` value. Make sure to
-      iterate through the response values to get all data.
-
-      **Warning**: the mapping values might change over multiple calls, so there is no guarantee that all results returned
-      by this endpoint represents a consistent snapshot of the mapping. In the future, there will be a way to query the
-      values at specific heights or times.
-
-      **Example request**:
-
-      .. sourcecode:: http
-
-         GET /v2/mapping/list_program_mapping_values/credits.aleo/account?count=5 HTTP/1.1
-         Host: api.aleoscan.io
-
-      **Example response**:
-
-      .. sourcecode:: http
-
-        HTTP/1.1 200 OK
-        Content-Type: application/json
-
-        {
-            "cursor": 9373984,
-            "result": [
-                {
-                    "key": "aleo1ldtk5svxnglkcd59j5uf5n4uj6mtaavg03tqtsvvhpd3mr889vyqvh8wnp",
-                    "value": "50000000u64"
-                },
-                {
-                    "key": "aleo1qu6umh5uan0gflqn68vdhg7pstnge08ndza5p6fkqfva4vsjjqrq2avdhg",
-                    "value": "50000000u64"
-                },
-                {
-                    "key": "aleo134d0lzxadftpkscc2slxaff36pwjd2fx46ayfkcn8jng658hvqxscrhgyz",
-                    "value": "50000000u64"
-                },
-                {
-                    "key": "aleo1kex2vdc7565r6c8y4078ytyvcyq9gcl0lflp2kqqz4f2u3su9u9qvyyqhw",
-                    "value": "50000000u64"
-                },
-                {
-                    "key": "aleo1fa7m2dac84nd5r86l9thsfl6sfwtayv32naav38n8yud2exuqc9su3c5py",
-                    "value": "50000000u64"
-                }
-            ]
-        }
-
-      :statuscode 200: no error
-      :statuscode 404: program / mapping not found
-
-.. _mapping-list-all-values-v3:
-
-List All Values in Mapping (v3)
--------------------------------
-
 .. http:get:: /v3/mapping/list_program_mapping_values/(program_id)/(mapping_id)
 
    :query height: (optional) retrieve data at a specific block height. Mutually exclusive with ``time``.
@@ -193,7 +123,8 @@ List All Values in Mapping (v3)
 
    .. versionchanged:: 3
       Added stable snapshot pagination with ``height`` and ``time`` query parameters. The ``cursor`` is now an opaque
-      string and the response includes ``height`` and ``timestamp``. Earlier versions keep their existing format.
+      string and the response includes ``height`` and ``timestamp``. Earlier versions return a moving view and are
+      kept only for compatibility.
 
    **Example request**:
 
