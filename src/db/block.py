@@ -1564,41 +1564,21 @@ class DatabaseBlock(DatabaseBase):
             blocks = await cur.fetchall()
             return [await DatabaseBlock._get_full_block(block, conn) for block in blocks]
 
-    @staticmethod
-    async def _get_fast_block(block: dict[str, Any], conn: psycopg.AsyncConnection[DictRow]) -> dict[str, Any]:
-        async with conn.cursor() as cur:
-            await cur.execute(
-                "SELECT COUNT(*) FROM confirmed_transaction WHERE block_id = %s",
-                (block["id"],)
-            )
-            if (res := await cur.fetchone()) is None:
-                transaction_count = 0
-            else:
-                transaction_count = res["count"]
-            await cur.execute(
-                "WITH ps AS (SELECT ps.id FROM puzzle_solution ps WHERE ps.block_id = %s LIMIT 1) "
-                "SELECT COUNT(*) FROM solution s, ps WHERE s.puzzle_solution_id = ps.id",
-                (block["id"],)
-            )
-            if (res := await cur.fetchone()) is None:
-                partial_solution_count = 0
-            else:
-                partial_solution_count = res["count"]
-            return {
-                **block,
-                "transaction_count": transaction_count,
-                "partial_solution_count": partial_solution_count,
-            }
+    _FAST_BLOCK_COUNT_COLUMNS = (
+        "(SELECT COUNT(*) FROM confirmed_transaction ct WHERE ct.block_id = b.id) AS transaction_count, "
+        "(SELECT COUNT(*) FROM solution s WHERE s.puzzle_solution_id = "
+        "(SELECT ps.id FROM puzzle_solution ps WHERE ps.block_id = b.id LIMIT 1)) AS partial_solution_count"
+    )
 
     @staticmethod
-    async def _get_fast_block_range(start: int, end: int, conn: psycopg.AsyncConnection[DictRow]):
+    async def _get_fast_block_range(start: int, end: int, conn: psycopg.AsyncConnection[DictRow]) -> list[dict[str, Any]]:
         async with conn.cursor() as cur:
             await cur.execute(
-                "SELECT * FROM block WHERE height <= %s AND height > %s ORDER BY height DESC",
+                "SELECT b.*, " + DatabaseBlock._FAST_BLOCK_COUNT_COLUMNS +
+                " FROM block b WHERE b.height <= %s AND b.height > %s ORDER BY b.height DESC",
                 (start, end)
             )
-            blocks = await cur.fetchall()
-            return [await DatabaseBlock._get_fast_block(block, conn) for block in blocks]
+            return await cur.fetchall()
 
     async def get_latest_height(self) -> Optional[int]:
         async with self.pool.connection() as conn:
@@ -1773,13 +1753,26 @@ class DatabaseBlock(DatabaseBase):
                     await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
                     raise
 
-    async def get_recent_blocks_fast(self, limit: int = 30):
+    async def get_recent_blocks_fast(self, limit: int = 30) -> list[dict[str, Any]]:
         async with self.pool.connection() as conn:
             try:
-                latest_height = await self.get_latest_height()
-                if latest_height is None:
-                    raise RuntimeError("no blocks in database")
-                return await DatabaseBlock._get_fast_block_range(latest_height, latest_height - limit, conn)
+                async with conn.cursor() as cur:
+                    await cur.execute(
+                        "WITH latest AS (SELECT height FROM block ORDER BY height DESC LIMIT 1) "
+                        "SELECT b.*, " + DatabaseBlock._FAST_BLOCK_COUNT_COLUMNS +
+                        " FROM block b, latest WHERE b.height <= latest.height AND b.height > latest.height - %s "
+                        "ORDER BY b.height DESC",
+                        (limit,)
+                    )
+                    blocks = await cur.fetchall()
+                    if blocks:
+                        return blocks
+                    if limit > 0:
+                        raise RuntimeError("no blocks in database")
+                    await cur.execute("SELECT height FROM block ORDER BY height DESC LIMIT 1")
+                    if await cur.fetchone() is None:
+                        raise RuntimeError("no blocks in database")
+                    return []
             except Exception as e:
                 await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
                 raise
