@@ -15,6 +15,9 @@ Changes
 v3
 ^^
 * Added history query for :ref:`mapping-get-value` endpoint.
+* Added stable height/time snapshot pagination to :ref:`mapping-list-all-values` with an opaque cursor and ``height`` and ``timestamp`` fields in the response.
+* Fixed cursor pagination for v2 :ref:`mapping-list-all-values`.
+* Limited v1 :ref:`mapping-list-all-values` to mappings with up to 100 values. Larger mappings now return 400 and should use v3.
 
 v2
 ^^
