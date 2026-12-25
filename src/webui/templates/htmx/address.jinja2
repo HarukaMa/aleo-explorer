@@ -112,12 +112,10 @@
                 {% call data_line("Commission") %}
                     {{ committee_state.commission }}%
                 {% endcall %}
-                {% call data_line("Uptime (24h / 7d / 30d)") %}
+                {% call data_line("Uptime (24h / 7d)") %}
                     {% if uptime_windows["24h"] is not none %}{{ "%0.2f" | format(uptime_windows["24h"] * 100) }}%{% else %}-{% endif %}
                     <span class="note">/</span>
                     {% if uptime_windows["7d"] is not none %}{{ "%0.2f" | format(uptime_windows["7d"] * 100) }}%{% else %}-{% endif %}
-                    <span class="note">/</span>
-                    {% if uptime_windows["30d"] is not none %}{{ "%0.2f" | format(uptime_windows["30d"] * 100) }}%{% else %}-{% endif %}
                 {% endcall %}
                 {% call data_line("Block participation (last 24 hours)", '<i class="fa-regular fa-circle-question" data-tippy-content="Each block represents 10 min of consensus blocks. Green = at most 5% missed; yellow = 5 to 50% missed; red = over 50% missed; striped = not in committee; gray = no blocks produced."></i>') %}
                     <svg class="status-blocks" viewBox="0 0 720 18" preserveAspectRatio="none">

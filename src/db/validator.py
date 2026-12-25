@@ -126,56 +126,49 @@ class DatabaseValidator(DatabaseBase):
                     await cur.execute("SELECT timestamp FROM block ORDER BY height DESC LIMIT 1")
                     res = await cur.fetchone()
                     if res is None:
-                        return {"24h": None, "7d": None, "30d": None}
+                        return {"24h": None, "7d": None}
                     now_ts = res["timestamp"]
                     await cur.execute(
                         "SELECT "
                         "(SELECT id FROM block WHERE timestamp > %s ORDER BY timestamp LIMIT 1) AS bid_24h, "
                         "(SELECT id FROM block WHERE timestamp > %s ORDER BY timestamp LIMIT 1) AS bid_7d, "
-                        "(SELECT id FROM block WHERE timestamp > %s ORDER BY timestamp LIMIT 1) AS bid_30d, "
                         "(SELECT id FROM committee_history WHERE height >= "
                         "  (SELECT height FROM block WHERE timestamp > %s ORDER BY timestamp LIMIT 1) "
                         "  ORDER BY height LIMIT 1) AS chid_24h, "
                         "(SELECT id FROM committee_history WHERE height >= "
                         "  (SELECT height FROM block WHERE timestamp > %s ORDER BY timestamp LIMIT 1) "
-                        "  ORDER BY height LIMIT 1) AS chid_7d, "
-                        "(SELECT id FROM committee_history WHERE height >= "
-                        "  (SELECT height FROM block WHERE timestamp > %s ORDER BY timestamp LIMIT 1) "
-                        "  ORDER BY height LIMIT 1) AS chid_30d",
-                        (now_ts - 86400, now_ts - 604800, now_ts - 2592000,
-                         now_ts - 86400, now_ts - 604800, now_ts - 2592000)
+                        "  ORDER BY height LIMIT 1) AS chid_7d",
+                        (now_ts - 86400, now_ts - 604800,
+                         now_ts - 86400, now_ts - 604800)
                     )
                     bounds = await cur.fetchone()
-                    if bounds is None or bounds["bid_30d"] is None or bounds["chid_30d"] is None:
-                        return {"24h": None, "7d": None, "30d": None}
+                    if bounds is None or bounds["bid_7d"] is None or bounds["chid_7d"] is None:
+                        return {"24h": None, "7d": None}
                     await cur.execute(
                         "SELECT "
                         "count(*) FILTER (WHERE block_id >= %s) AS sg_24h, "
-                        "count(*) FILTER (WHERE block_id >= %s) AS sg_7d, "
-                        "count(*) AS sg_30d "
+                        "count(*) AS sg_7d "
                         "FROM block_validator "
                         "WHERE validator = %s AND block_id >= %s",
-                        (bounds["bid_24h"], bounds["bid_7d"], address, bounds["bid_30d"])
+                        (bounds["bid_24h"], address, bounds["bid_7d"])
                     )
                     sg = await cur.fetchone()
                     await cur.execute(
                         "SELECT "
                         "count(*) FILTER (WHERE committee_id >= %s) AS in_24h, "
-                        "count(*) FILTER (WHERE committee_id >= %s) AS in_7d, "
-                        "count(*) AS in_30d "
+                        "count(*) AS in_7d "
                         "FROM committee_history_member "
                         "WHERE address = %s AND committee_id >= %s",
-                        (bounds["chid_24h"], bounds["chid_7d"], address, bounds["chid_30d"])
+                        (bounds["chid_24h"], address, bounds["chid_7d"])
                     )
                     inc = await cur.fetchone()
                     if sg is None or inc is None:
-                        return {"24h": None, "7d": None, "30d": None}
+                        return {"24h": None, "7d": None}
                     def ratio(s: int, i: int) -> Optional[float]:
                         return s / i if i > 0 else None
                     return {
                         "24h": ratio(sg["sg_24h"], inc["in_24h"]),
                         "7d": ratio(sg["sg_7d"], inc["in_7d"]),
-                        "30d": ratio(sg["sg_30d"], inc["in_30d"]),
                     }
                 except Exception as e:
                     await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
