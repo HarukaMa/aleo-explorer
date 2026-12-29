@@ -1,3 +1,4 @@
+import asyncio
 from io import BytesIO
 from typing import Any, cast, Optional
 
@@ -21,9 +22,11 @@ async def address_route(request: Request) -> CJSONResponse:
         Address.loads(address)
     except ValueError:
         return CJSONResponse({"error": "Invalid address format"}, status_code=400)
-    solutions = await db.get_recent_solutions_by_address(address)
-    programs = await db.get_recent_programs_by_address(address)
-    transitions = await db.get_address_recent_transitions(address)
+    solutions, programs, transitions = await asyncio.gather(
+        db.get_recent_solutions_by_address(address),
+        db.get_recent_programs_by_address(address),
+        db.get_address_recent_transitions(address),
+    )
     address_key = LiteralPlaintext(
         literal=Literal(
             type_=Literal.Type.Address,
@@ -37,17 +40,27 @@ async def address_route(request: Request) -> CJSONResponse:
     committee_key_id = cached_get_key_id("credits.aleo", "committee", address_key_bytes)
     delegated_key_id = cached_get_key_id("credits.aleo", "delegated", address_key_bytes)
     withdraw_key_id = cached_get_key_id("credits.aleo", "withdraw", address_key_bytes)
-    public_balance_bytes = await db.get_mapping_value("credits.aleo", "account", account_key_id)
-    bond_state_bytes = await db.get_mapping_value("credits.aleo", "bonded", bonded_key_id)
-    unbond_state_bytes = await db.get_mapping_value("credits.aleo", "unbonding", unbonding_key_id)
-    committee_state_bytes = await db.get_mapping_value("credits.aleo", "committee", committee_key_id)
-    delegated_bytes = await db.get_mapping_value("credits.aleo", "delegated", delegated_key_id)
-    puzzle_reward = await db.get_address_puzzle_reward(address)
-    stake_reward = await db.get_address_stake_reward(address)
-    transfer_in = await db.get_address_transfer_in(address)
-    transfer_out = await db.get_address_transfer_out(address)
-    fee = await db.get_address_total_fee(address)
-    program_name = await db.get_program_name_from_address(address)
+    (
+        public_balance_bytes,
+        bond_state_bytes,
+        unbond_state_bytes,
+        committee_state_bytes,
+        delegated_bytes,
+    ) = await asyncio.gather(
+        db.get_mapping_value("credits.aleo", "account", account_key_id),
+        db.get_mapping_value("credits.aleo", "bonded", bonded_key_id),
+        db.get_mapping_value("credits.aleo", "unbonding", unbonding_key_id),
+        db.get_mapping_value("credits.aleo", "committee", committee_key_id),
+        db.get_mapping_value("credits.aleo", "delegated", delegated_key_id),
+    )
+    puzzle_reward, stake_reward, transfer_in, transfer_out, fee, program_name = await asyncio.gather(
+        db.get_address_puzzle_reward(address),
+        db.get_address_stake_reward(address),
+        db.get_address_transfer_in(address),
+        db.get_address_transfer_out(address),
+        db.get_address_total_fee(address),
+        db.get_program_name_from_address(address),
+    )
 
     # if (len(solutions) == 0
     #     and len(programs) == 0
@@ -147,7 +160,10 @@ async def address_route(request: Request) -> CJSONResponse:
             "commission": cast(Int, commission.literal.primitive),
             "is_open": bool(is_open.literal.primitive),
         }
-        bonded_mapping = await db.get_bonded_mapping_unchecked()
+        bonded_mapping, uptime = await asyncio.gather(
+            db.get_bonded_mapping_unchecked(),
+            db.get_validator_uptime(address),
+        )
         bonded_mapping = sorted(bonded_mapping.items(), key=lambda x: x[1][1], reverse=True)
         address_stakes = {}
         for staker_addr, (validator_addr, stake_amount) in bonded_mapping:
@@ -155,7 +171,6 @@ async def address_route(request: Request) -> CJSONResponse:
                 address_stakes[str(staker_addr)] = stake_amount
                 if len(address_stakes) >= 50:
                     break
-        uptime = await db.get_validator_uptime(address)
     if delegated_bytes is None:
         delegated = None
     else:

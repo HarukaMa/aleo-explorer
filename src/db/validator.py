@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterable
+
 from aleo_types import *
 from explorer.types import Message as ExplorerMessage
 from .base import DatabaseBase
@@ -39,32 +41,42 @@ class DatabaseValidator(DatabaseBase):
                         (height, end - start, start)
                     )
                     validators = await cur.fetchall()
-                    print(start, end)
+                    if not validators:
+                        return []
                     await cur.execute("SELECT timestamp FROM block WHERE height = %s", (height,))
                     res = await cur.fetchone()
-                    if res:
-                        timestamp = res["timestamp"]
-                    else:
+                    if res is None:
                         return []
+                    cutoff = res["timestamp"] - 86400
                     await cur.execute(
-                        "SELECT validator, count(validator) FROM block_validator bv "
-                        "JOIN block b ON bv.block_id = b.id "
-                        "WHERE b.timestamp > %s "
-                        "GROUP BY validator",
-                        (timestamp - 86400,)
+                        "SELECT "
+                        "(SELECT id FROM block WHERE timestamp > %s ORDER BY timestamp LIMIT 1) AS bid_24h, "
+                        "(SELECT id FROM committee_history WHERE height >= "
+                        "  (SELECT height FROM block WHERE timestamp > %s ORDER BY timestamp LIMIT 1) "
+                        "  ORDER BY height LIMIT 1) AS chid_24h",
+                        (cutoff, cutoff)
                     )
-                    res = await cur.fetchall()
-                    validator_counts = {v["validator"]: v["count"] for v in res}
-                    await cur.execute(
-                        "SELECT address, count(chm.address) FROM committee_history_member chm "
-                        "JOIN committee_history ch ON chm.committee_id = ch.id "
-                        "JOIN block b ON ch.height = b.height "
-                        "WHERE b.timestamp > %s "
-                        "GROUP BY address",
-                        (timestamp - 86400,)
-                    )
-                    res = await cur.fetchall()
-                    validator_in_counts = {v["address"]: v["count"] for v in res}
+                    bounds = await cur.fetchone()
+                    validator_counts: dict[str, int] = {}
+                    validator_in_counts: dict[str, int] = {}
+                    if bounds is not None and bounds["bid_24h"] is not None and bounds["chid_24h"] is not None:
+                        addresses = [v["address"] for v in validators]
+                        await cur.execute(
+                            "SELECT validator, count(validator) FROM block_validator "
+                            "WHERE validator = ANY(%s::text[]) AND block_id >= %s "
+                            "GROUP BY validator",
+                            (addresses, bounds["bid_24h"])
+                        )
+                        res = await cur.fetchall()
+                        validator_counts = {v["validator"]: v["count"] for v in res}
+                        await cur.execute(
+                            "SELECT address, count(address) FROM committee_history_member "
+                            "WHERE address = ANY(%s::text[]) AND committee_id >= %s "
+                            "GROUP BY address",
+                            (addresses, bounds["chid_24h"])
+                        )
+                        res = await cur.fetchall()
+                        validator_in_counts = {v["address"]: v["count"] for v in res}
                     for validator in validators:
                         validator["uptime"] = validator_counts.get(validator["address"], 0) / validator_in_counts.get(validator["address"], 1)
 
@@ -73,51 +85,57 @@ class DatabaseValidator(DatabaseBase):
                     await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
                     raise
 
-    async def get_validator_uptime(self, address: str) -> Optional[float]:
+    async def get_validators_uptime(self, addresses: Iterable[str]) -> dict[str, Optional[float]]:
+        address_list = list(addresses)
+        if not address_list:
+            return {}
         async with self.pool.connection() as conn:
             async with conn.cursor() as cur:
                 try:
                     await cur.execute("SELECT timestamp FROM block ORDER BY height DESC LIMIT 1")
                     res = await cur.fetchone()
-                    if res:
-                        timestamp = res["timestamp"]
-                    else:
-                        return None
+                    if res is None:
+                        return {address: None for address in address_list}
+                    now_ts = res["timestamp"]
                     await cur.execute(
-                        "SELECT count(validator) FROM block_validator bv "
-                        "JOIN block b ON bv.block_id = b.id "
-                        "WHERE b.timestamp > %s AND validator = %s",
-                        (timestamp - 86400, address)
+                        "SELECT "
+                        "(SELECT id FROM block WHERE timestamp > %s ORDER BY timestamp LIMIT 1) AS bid_24h, "
+                        "(SELECT id FROM committee_history WHERE height >= "
+                        "  (SELECT height FROM block WHERE timestamp > %s ORDER BY timestamp LIMIT 1) "
+                        "  ORDER BY height LIMIT 1) AS chid_24h",
+                        (now_ts - 86400, now_ts - 86400)
                     )
-                    res = await cur.fetchone()
-                    if res:
-                        validator_counts = res["count"]
-                    else:
-                        validator_counts = 0
+                    bounds = await cur.fetchone()
+                    if bounds is None or bounds["bid_24h"] is None or bounds["chid_24h"] is None:
+                        return {address: None for address in address_list}
                     await cur.execute(
-                        "SELECT height FROM block WHERE timestamp > %s ORDER BY timestamp LIMIT 1",
-                        (timestamp - 86400,)
+                        "SELECT validator, count(validator) FROM block_validator "
+                        "WHERE validator = ANY(%s::text[]) AND block_id >= %s "
+                        "GROUP BY validator",
+                        (address_list, bounds["bid_24h"])
                     )
-                    res = await cur.fetchone()
-                    if res:
-                        height = res["height"]
-                    else:
-                        return None
+                    res = await cur.fetchall()
+                    validator_counts = {v["validator"]: v["count"] for v in res}
                     await cur.execute(
-                        "SELECT count(chm.address) FROM committee_history_member chm "
-                        "JOIN committee_history ch ON chm.committee_id = ch.id "
-                        "WHERE ch.height > %s AND chm.address = %s",
-                        (height, address)
+                        "SELECT address, count(address) FROM committee_history_member "
+                        "WHERE address = ANY(%s::text[]) AND committee_id >= %s "
+                        "GROUP BY address",
+                        (address_list, bounds["chid_24h"])
                     )
-                    res = await cur.fetchone()
-                    if res:
-                        block_count = res["count"]
-                    else:
-                        return None
-                    return validator_counts / block_count
+                    res = await cur.fetchall()
+                    validator_in_counts = {v["address"]: v["count"] for v in res}
+                    result: dict[str, Optional[float]] = {}
+                    for address in address_list:
+                        s = validator_counts.get(address, 0)
+                        i = validator_in_counts.get(address, 0)
+                        result[address] = s / i if i > 0 else None
+                    return result
                 except Exception as e:
                     await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
                     raise
+
+    async def get_validator_uptime(self, address: str) -> Optional[float]:
+        return (await self.get_validators_uptime([address])).get(address)
 
     async def get_validator_uptime_windows(self, address: str) -> dict[str, Optional[float]]:
         async with self.pool.connection() as conn:
