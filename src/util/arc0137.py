@@ -1,5 +1,5 @@
 from io import BytesIO
-from typing import Optional, cast
+from typing import Iterable, Optional, cast
 
 import aleo_explorer_rust
 
@@ -155,6 +155,124 @@ async def get_primary_name_from_address(db: Database, address: str) -> Optional[
     if not isinstance(name_hash.literal.primitive, Field):
         raise RuntimeError(f"mapping value is not a field: {name_hash.literal}")
     return await _resolve_name_hash(db, name_hash.literal.primitive)
+
+
+async def _get_mapping_values(db: Database, program_id: str, mapping_name: str,
+                              key_ids: list[Field]) -> dict[Field, Optional[Plaintext]]:
+    unique_key_ids = list(dict.fromkeys(key_ids))
+    if not unique_key_ids:
+        return {}
+    mapping_id = Field.loads(cached_get_mapping_id(program_id, mapping_name))
+    result: dict[Field, Optional[Plaintext]] = {}
+    if mapping_id in global_mapping_cache:
+        mapping_data = global_mapping_cache[mapping_id]
+        for key_id in unique_key_ids:
+            if key_id not in mapping_data:
+                result[key_id] = None
+            else:
+                result[key_id] = mapping_data[key_id]["value"]
+        return result
+    data = await db.get_mapping_values(program_id, mapping_name, [str(key_id) for key_id in unique_key_ids])
+    for key_id in unique_key_ids:
+        raw = data.get(str(key_id))
+        if raw is None:
+            result[key_id] = None
+            continue
+        value = Value.load(BytesIO(raw))
+        if not isinstance(value, PlaintextValue):
+            raise RuntimeError(f"mapping value is not a plaintext: {value}")
+        result[key_id] = value.plaintext
+    return result
+
+
+async def get_primary_names_from_addresses(db: Database, addresses: Iterable[str]) -> dict[str, Optional[str]]:
+    unique_addresses = list(dict.fromkeys(addresses))
+    if not unique_addresses:
+        return {}
+    primary_key_ids: dict[str, Field] = {}
+    for address in unique_addresses:
+        key = LiteralPlaintext(literal=Literal(type_=Literal.Type.Address, primitive=Address.loads(address)))
+        primary_key_ids[address] = Field.loads(cached_get_key_id(Network.ans_registry, "primary_names", key.dump()))
+    primary_values = await _get_mapping_values(
+        db, Network.ans_registry, "primary_names", list(primary_key_ids.values())
+    )
+    address_name_hashes: dict[str, Optional[Field]] = {}
+    for address, key_id in primary_key_ids.items():
+        value = primary_values.get(key_id)
+        if value is None:
+            address_name_hashes[address] = None
+            continue
+        if not isinstance(value, LiteralPlaintext):
+            raise RuntimeError(f"mapping value is not a literal: {value}")
+        if not isinstance(value.literal.primitive, Field):
+            raise RuntimeError(f"mapping value is not a field: {value.literal}")
+        address_name_hashes[address] = value.literal.primitive
+
+    node_info: dict[Field, Optional[tuple[str, Field]]] = {}
+    frontier = list(dict.fromkeys(h for h in address_name_hashes.values() if h is not None))
+    while frontier:
+        to_fetch = [h for h in frontier if h not in node_info]
+        if not to_fetch:
+            break
+        key_ids: dict[Field, Field] = {}
+        for h in to_fetch:
+            key = LiteralPlaintext(literal=Literal(type_=Literal.Type.Field, primitive=h))
+            key_ids[h] = Field.loads(cached_get_key_id(Network.ans_registry, "names", key.dump()))
+        name_values = await _get_mapping_values(
+            db, Network.ans_registry, "names", list(key_ids.values())
+        )
+        next_frontier: list[Field] = []
+        for h in to_fetch:
+            value = name_values.get(key_ids[h])
+            if value is None:
+                node_info[h] = None
+                continue
+            if not isinstance(value, StructPlaintext):
+                raise RuntimeError(f"mapping value is not a struct: {value}")
+            name = value["name"]
+            if not isinstance(name, ArrayPlaintext):
+                raise RuntimeError(f"mapping value is not an array: {name}")
+            name_str = string_from_u128_array_le(name)
+            parent = value["parent"]
+            if not isinstance(parent, LiteralPlaintext):
+                raise RuntimeError(f"mapping value is not a literal: {parent}")
+            if not isinstance(parent.literal.primitive, Field):
+                raise RuntimeError(f"mapping value is not a field: {parent.literal.primitive}")
+            parent_hash = parent.literal.primitive
+            node_info[h] = (name_str, parent_hash)
+            if parent_hash != Field(data=0) and parent_hash not in node_info:
+                next_frontier.append(parent_hash)
+        frontier = list(dict.fromkeys(next_frontier))
+
+    memo: dict[Field, Optional[str]] = {}
+    visiting: set[Field] = set()
+
+    def resolve_hash(name_hash: Field) -> Optional[str]:
+        if name_hash in memo:
+            return memo[name_hash]
+        if name_hash in visiting:
+            memo[name_hash] = None
+            return None
+        info = node_info.get(name_hash)
+        if info is None:
+            memo[name_hash] = None
+            return None
+        visiting.add(name_hash)
+        name_str, parent_hash = info
+        if parent_hash == Field(data=0):
+            result_name: Optional[str] = name_str
+        else:
+            parent_name = resolve_hash(parent_hash)
+            result_name = None if parent_name is None else f"{name_str}.{parent_name}"
+        visiting.remove(name_hash)
+        memo[name_hash] = result_name
+        return result_name
+
+    result: dict[str, Optional[str]] = {}
+    for address in unique_addresses:
+        name_hash = address_name_hashes[address]
+        result[address] = None if name_hash is None else resolve_hash(name_hash)
+    return result
 
 
 async def get_all_names(db: Database) -> list[str]:

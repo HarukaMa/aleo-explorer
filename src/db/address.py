@@ -388,6 +388,38 @@ LIMIT 30
                     await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
                     raise
 
+    async def get_address_display_info(self, addresses: list[str]) -> dict[str, tuple[Optional[str], Optional[str], Optional[str]]]:
+        if not addresses:
+            return {}
+        async with self.pool.connection() as conn:
+            async with conn.cursor() as cur:
+                try:
+                    await cur.execute(
+                        "SELECT address, tag, NULL::text AS website, NULL::text AS logo "
+                        "FROM address_tag WHERE address = ANY(%s::text[]) "
+                        "UNION ALL "
+                        "SELECT address, NULL::text AS tag, website, logo "
+                        "FROM validator_info WHERE address = ANY(%s::text[])",
+                        (addresses, addresses)
+                    )
+                    rows = await cur.fetchall()
+                    result: dict[str, tuple[Optional[str], Optional[str], Optional[str]]] = {}
+                    for row in rows:
+                        address: str = row["address"]
+                        tag: Optional[str] = row["tag"]
+                        website: Optional[str] = row["website"]
+                        logo: Optional[str] = row["logo"]
+                        old_tag, old_website, old_logo = result.get(address, (None, None, None))
+                        result[address] = (
+                            tag if tag is not None else old_tag,
+                            website if website is not None else old_website,
+                            logo if logo is not None else old_logo,
+                        )
+                    return result
+                except Exception as e:
+                    await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
+                    raise
+
     async def get_address_program_id(self, address: str) -> Optional[str]:
         async with self.pool.connection() as conn:
             async with conn.cursor() as cur:

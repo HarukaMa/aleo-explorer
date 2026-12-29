@@ -179,9 +179,8 @@ async def block_route(request: Request):
             raise HTTPException(status_code=550, detail="Unsupported transaction type")
     atxs: list[str] = list(map(str, block.aborted_transaction_ids))
     validators, all_validators_raw = await db.get_validator_by_height(height)
-    all_validators: list[UIAddress] = []
-    for v in all_validators_raw:
-        all_validators.append(await UIAddress(v["address"]).resolve(db))
+    all_validators_map = await UIAddress.resolve_many(db, [v["address"] for v in all_validators_raw])
+    all_validators: list[UIAddress] = [all_validators_map[v["address"]] for v in all_validators_raw]
 
     sync_info = await out_of_sync_check(request.app.state.session, db)
     ctx = {
@@ -985,11 +984,12 @@ async def validators_route(request: Request):
         raise HTTPException(status_code=400, detail="Invalid page")
     start = 50 * (page - 1)
     validators_data = await db.get_validators_range_at_height(latest_height, start, start + 50)
+    validators_addresses = await UIAddress.resolve_many(db, [v["address"] for v in validators_data])
     validators: list[dict[str, Any]] = []
     total_stake = 0
     for validator in validators_data:
         validators.append({
-            "address": await UIAddress(validator["address"]).resolve(db),
+            "address": validators_addresses[validator["address"]],
             "stake": validator["stake"],
             "uptime": validator["uptime"] * 100,
             "commission": validator["commission"],

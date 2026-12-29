@@ -110,6 +110,24 @@ class DatabaseMapping(DatabaseBase):
                     await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
                     raise
 
+    async def get_mapping_values(self, program_id: str, mapping: str, key_ids: list[str]) -> dict[str, bytes]:
+        if not key_ids:
+            return {}
+        async with self.pool.connection() as conn:
+            async with conn.cursor() as cur:
+                try:
+                    await cur.execute(
+                        "SELECT mv.key_id, mv.value FROM mapping_value mv "
+                        "JOIN mapping m ON mv.mapping_id = m.id "
+                        "WHERE m.program_id = %s AND m.mapping = %s AND mv.key_id = ANY(%s::text[])",
+                        (program_id, mapping, key_ids)
+                    )
+                    rows = await cur.fetchall()
+                    return {row["key_id"]: row["value"] for row in rows}
+                except Exception as e:
+                    await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
+                    raise
+
     async def get_mapping_size(self, program_id: str, mapping: str) -> int:
         async with self.pool.connection() as conn:
             async with conn.cursor() as cur:
