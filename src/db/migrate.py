@@ -35,6 +35,7 @@ class DatabaseMigrate(DatabaseBase):
             (17, self.migration_17_consolidate_indexes),
             (18, self.migration_18_add_block_fetch_indexes),
             (19, self.migration_19_transition_program_id_id_index),
+            (20, self.migration_20_add_unconfirmed_transaction_index),
         ]
 
         async with self.pool.connection() as conn:
@@ -337,3 +338,12 @@ class DatabaseMigrate(DatabaseBase):
             "ON transition USING btree (program_id, id)"
         )
         await conn.execute("DROP INDEX IF EXISTS transition_program_id_index")
+
+    @staticmethod
+    async def migration_20_add_unconfirmed_transaction_index(conn: psycopg.AsyncConnection[DictRow]):
+        # applied concurrently on live databases before this migration was recorded
+        await conn.execute(
+            "CREATE INDEX IF NOT EXISTS transaction_unconfirmed_first_seen_id_index "
+            "ON transaction USING btree (first_seen DESC, id DESC) "
+            "WHERE confirmed_transaction_id IS NULL AND aborted = FALSE"
+        )

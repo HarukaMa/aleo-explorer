@@ -1024,14 +1024,15 @@ async def unconfirmed_transactions_route(request: Request):
     if page < 1 or page > total_pages:
         raise HTTPException(status_code=400, detail="Invalid page")
     start = 50 * (page - 1)
-    data = await db.get_unconfirmed_transactions_range(start, start + 50)
-    transactions: list[dict[str, Any]] = []
-    for tx in data:
-        transactions.append({
-            "tx_id": tx.id,
-            "type": tx.type.name,
-            "first_seen": await db.get_transaction_first_seen(str(tx.id)),
-        })
+    data = await db.get_unconfirmed_transactions_range_fast(start, 50)
+    transactions: list[dict[str, Any]] = [
+        {
+            "tx_id": tx["transaction_id"],
+            "type": tx["type"],
+            "first_seen": tx["timestamp"],
+        }
+        for tx in data
+    ]
 
     sync_info = await out_of_sync_check(request.app.state.session, db)
     ctx = {

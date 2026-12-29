@@ -747,30 +747,6 @@ class DatabaseBlock(DatabaseBase):
                     await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
                     raise
 
-    async def get_unconfirmed_transactions_range(self, start: int, end: int) -> list[Transaction]:
-        async with self.pool.connection() as conn:
-            async with conn.cursor() as cur:
-                try:
-                    await cur.execute(
-                        "SELECT transaction_id FROM transaction "
-                        "WHERE confirmed_transaction_id IS NULL AND aborted = FALSE "
-                        "ORDER BY first_seen DESC LIMIT %s OFFSET %s",
-                        (end - start, start)
-                    )
-                    transaction_ids = await cur.fetchall()
-                    if not transaction_ids:
-                        return []
-                    txs: list[Transaction] = []
-                    for transaction_id in transaction_ids:
-                        tx = await self.get_unconfirmed_transaction(transaction_id["transaction_id"])
-                        if tx is None:
-                            raise RuntimeError("database inconsistent")
-                        txs.append(tx)
-                    return txs
-                except Exception as e:
-                    await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
-                    raise
-
     @staticmethod
     async def get_confirmed_transaction_from_dict(conn: psycopg.AsyncConnection[DictRow], confirmed_transaction: dict[str, Any],
                                                   preloaded: Optional[dict[str, Any]] = None) -> ConfirmedTransaction:
