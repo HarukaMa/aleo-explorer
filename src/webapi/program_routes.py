@@ -1,3 +1,4 @@
+import asyncio
 from io import BytesIO
 from typing import Any
 
@@ -64,13 +65,15 @@ async def programs_route(request: Request) -> CJSONResponse:
     except ValueError:
         no_helloworld = False
 
-    total_programs = await db.get_program_count(no_helloworld=no_helloworld)
+    start = 50 * (page - 1)
+    total_programs, programs, builtin_programs = await asyncio.gather(
+        db.get_program_count(no_helloworld=no_helloworld),
+        db.get_programs(start, start + 50, no_helloworld=no_helloworld),
+        db.get_builtin_programs(),
+    )
     total_pages = (total_programs // 50) + 1
     if page < 1 or page > total_pages:
         raise HTTPException(status_code=400, detail="Invalid page")
-    start = 50 * (page - 1)
-    programs = await db.get_programs(start, start + 50, no_helloworld=no_helloworld)
-    builtin_programs = await db.get_builtin_programs()
     ps: list[dict[str, Any]] = []
     for program in programs + builtin_programs:
         ps.append({

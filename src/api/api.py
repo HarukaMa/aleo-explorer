@@ -85,6 +85,7 @@ async def startup():
     await db.connect()
     app.state.db = db
     app.state.program_cache = Cache()
+    app.state.mapping_key_count_cache = Cache(max_lifetime=15, max_size=256, refresh_on_get=False)
     app.state.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=1))
     set_thread_title("aleo-explorer: api")
 

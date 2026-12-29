@@ -17,8 +17,11 @@ from aleo_types.vm_block import AcceptedDeploy, AcceptedExecute, Deployment, Rej
 from db import Database
 from node.light_node import LightNodeState
 from util import arc0137
+from util.cache import Cache
 from webapi.utils import CJSONResponse, public_cache_seconds, function_definition, get_relative_time
 from webui.classes import UIAddress
+
+_transaction_count_cache: Cache[str, int] = Cache(max_lifetime=5, max_size=4, refresh_on_get=False)
 
 
 async def get_summary(db: Database):
@@ -572,7 +575,11 @@ async def transactions_route(request: Request):
         return CJSONResponse({"error": "Invalid page"}, status_code=400)
 
     if scope == "confirmed":
-        total_transactions = await db.get_confirmed_transaction_count()
+        try:
+            total_transactions = _transaction_count_cache["confirmed"]
+        except KeyError:
+            total_transactions = await db.get_confirmed_transaction_count()
+            _transaction_count_cache["confirmed"] = total_transactions
     else:
         total_transactions = await db.get_unconfirmed_transaction_count()
     total_pages = min(max(math.ceil(total_transactions / 20), 1), 500)
@@ -753,6 +760,7 @@ async def nodes_route(request: Request):
 
     return CJSONResponse(result)
 
+@public_cache_seconds(60)
 async def calc_route(request: Request):
     db: Database = request.app.state.db
     avg_reward = await db.get_average_solution_reward()

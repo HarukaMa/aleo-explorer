@@ -10,6 +10,7 @@ from aleo_types import Program, Value, LiteralPlaintextType, LiteralPlaintext, \
 from aleo_types.cached import cached_get_key_id
 from api.utils import async_check_sync, use_program_cache, parse_history_params
 from db import Database
+from util.cache import Cache
 
 
 @async_check_sync
@@ -264,4 +265,11 @@ async def mapping_key_count_route(request: Request, program_cache: dict[str, dic
     mappings = program.mappings
     if mapping not in mappings:
         return JSONResponse({"error": "Mapping not found"}, status_code=404)
-    return JSONResponse(await db.get_mapping_key_count(program_id, mapping))
+    cache: Cache[tuple[str, str], int] = request.app.state.mapping_key_count_cache
+    cache_key = (program_id, mapping)
+    try:
+        key_count = cache[cache_key]
+    except KeyError:
+        key_count = await db.get_mapping_key_count(program_id, mapping)
+        cache[cache_key] = key_count
+    return JSONResponse(key_count)

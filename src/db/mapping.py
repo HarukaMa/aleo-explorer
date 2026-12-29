@@ -313,10 +313,14 @@ class DatabaseMapping(DatabaseBase):
                             )
                         else:
                             await cur.execute(
-                                "SELECT COUNT(*) FROM mapping_value mv "
-                                "JOIN mapping m on mv.mapping_id = m.id "
-                                "WHERE m.program_id = %s AND m.mapping = %s",
+                                "SELECT id FROM mapping WHERE program_id = %s AND mapping = %s",
                                 (program_id, mapping)
+                            )
+                            if (res := await cur.fetchone()) is None:
+                                return 0
+                            await cur.execute(
+                                "SELECT COUNT(*) FROM mapping_value WHERE mapping_id = %s",
+                                (res['id'],)
                             )
                         if (res := await cur.fetchone()) is None:
                             return 0

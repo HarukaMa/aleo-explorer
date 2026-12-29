@@ -5,7 +5,10 @@ import time
 
 from aleo_types import *
 from explorer.types import Message as ExplorerMessage
+from util.cache import Cache
 from .base import DatabaseBase
+
+_solution_stats_cache: Cache[str, tuple[int, Decimal]] = Cache(max_lifetime=60, max_size=4, refresh_on_get=False)
 
 
 class DatabaseAddress(DatabaseBase):
@@ -288,21 +291,33 @@ LIMIT 30
                     await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
                     raise
 
-    async def get_average_solution_reward(self) -> float:
+    async def get_solution_stats(self) -> tuple[int, Decimal]:
+        cache_key = "stats"
+        try:
+            return _solution_stats_cache[cache_key]
+        except KeyError:
+            pass
         async with self.pool.connection() as conn:
             async with conn.cursor() as cur:
                 try:
                     await cur.execute(
-                        "SELECT AVG(reward) FROM solution"
+                        "SELECT COUNT(*) AS count, AVG(reward) AS avg FROM solution"
                     )
-                    if (res := await cur.fetchone()) is None:
-                        return 0
-                    if res["avg"] is None:
-                        return 0
-                    return res["avg"]
+                    res = await cur.fetchone()
+                    if res is None:
+                        stats = (0, Decimal(0))
+                    else:
+                        avg = res["avg"]
+                        stats = (int(res["count"]), avg if avg is not None else Decimal(0))
+                    _solution_stats_cache[cache_key] = stats
+                    return stats
                 except Exception as e:
                     await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
                     raise
+
+    async def get_average_solution_reward(self) -> Decimal:
+        _, avg_reward = await self.get_solution_stats()
+        return avg_reward
 
     async def get_incentive_address_count(self) -> int:
         async with self.pool.connection() as conn:

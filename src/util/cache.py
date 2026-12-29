@@ -10,12 +10,14 @@ class FetchError(Exception):
     pass
 
 class Cache(Generic[KT, VT]):
-    def __init__(self, *, max_lifetime: int = 3600, max_size: int = 100, fetch_func: Callable[..., VT] | None = None):
+    def __init__(self, *, max_lifetime: int = 3600, max_size: int = 100, fetch_func: Callable[..., VT] | None = None,
+                 refresh_on_get: bool = True):
         self._content: dict[KT, VT] = {}
         self.max_lifetime = max_lifetime
         self.max_size = max_size
         self.__lru: OrderedDict[KT, float] = OrderedDict()
         self.__fetch_func = fetch_func
+        self._refresh_on_get = refresh_on_get
 
     def purge(self):
         if len(self._content) > self.max_size:
@@ -31,9 +33,13 @@ class Cache(Generic[KT, VT]):
                 break
 
     def __contains__(self, key: KT) -> bool:
+        if not self._refresh_on_get:
+            self.purge()
         return key in self._content
 
     def __getitem__(self, key: KT) -> VT:
+        if not self._refresh_on_get:
+            self.purge()
         if key not in self._content:
             if self.__fetch_func:
                 try:
@@ -43,7 +49,7 @@ class Cache(Generic[KT, VT]):
                     raise KeyError(key)
             else:
                 raise KeyError(key)
-        else:
+        elif self._refresh_on_get:
             self.__lru[key] = time.monotonic()
             self.__lru.move_to_end(key)
         self.purge()

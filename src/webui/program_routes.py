@@ -1,3 +1,4 @@
+import asyncio
 from io import BytesIO
 from typing import Any, Optional
 
@@ -30,15 +31,16 @@ async def programs_route(request: Request):
         no_helloworld = bool(int(no_helloworld))
     except:
         no_helloworld = False
-    total_programs = await db.get_program_count(no_helloworld=no_helloworld)
+    start = 50 * (page - 1)
+    total_programs, programs, builtin_programs, sync_info = await asyncio.gather(
+        db.get_program_count(no_helloworld=no_helloworld),
+        db.get_programs(start, start + 50, no_helloworld=no_helloworld),
+        db.get_builtin_programs(),
+        out_of_sync_check(request.app.state.session, db),
+    )
     total_pages = (total_programs // 50) + 1
     if page < 1 or page > total_pages:
         raise HTTPException(status_code=400, detail="Invalid page")
-    start = 50 * (page - 1)
-    programs = await db.get_programs(start, start + 50, no_helloworld=no_helloworld)
-    builtin_programs = await db.get_builtin_programs()
-
-    sync_info = await out_of_sync_check(request.app.state.session, db)
     ctx = {
         "programs": programs + builtin_programs,
         "page": page,

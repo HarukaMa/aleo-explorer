@@ -18,10 +18,12 @@ from .utils import out_of_sync_check
 @htmx_template("calc.jinja2")
 async def calc_route(request: Request):
     db: Database = request.app.state.db
-    proof_target = (await db.get_latest_block_summary())["proof_target"]
-    total_solutions = await db.get_total_solution_count()
-    avg_reward = await db.get_average_solution_reward()
-    sync_info = await out_of_sync_check(request.app.state.session, db)
+    block_summary, (total_solutions, avg_reward), sync_info = await asyncio.gather(
+        db.get_latest_block_summary(),
+        db.get_solution_stats(),
+        out_of_sync_check(request.app.state.session, db),
+    )
+    proof_target = block_summary["proof_target"]
     ctx = {
         "proof_target": proof_target,
         "total_solutions": total_solutions,
