@@ -141,7 +141,7 @@ LIMIT 30
                 try:
                     await cur.execute(
                         "SELECT puzzle_reward FROM address_puzzle_reward_history WHERE address = %s "
-                        "ORDER BY height DESC LIMIT 1",
+                        "ORDER BY id DESC LIMIT 1",
                         (address,)
                     )
                     if (res := await cur.fetchone()) is None:
@@ -172,7 +172,7 @@ LIMIT 30
                 try:
                     await cur.execute(
                         "SELECT transfer_in FROM address_transfer_in_history WHERE address = %s "
-                        "ORDER BY height DESC LIMIT 1",
+                        "ORDER BY id DESC LIMIT 1",
                         (address,)
                     )
                     if (res := await cur.fetchone()) is None:
@@ -188,7 +188,7 @@ LIMIT 30
                 try:
                     await cur.execute(
                         "SELECT transfer_out FROM address_transfer_out_history WHERE address = %s "
-                        "ORDER BY height DESC LIMIT 1",
+                        "ORDER BY id DESC LIMIT 1",
                         (address,)
                     )
                     if (res := await cur.fetchone()) is None:
@@ -204,7 +204,7 @@ LIMIT 30
                 try:
                     await cur.execute(
                         "SELECT fee FROM address_fee_history WHERE address = %s "
-                        "ORDER BY height DESC LIMIT 1",
+                        "ORDER BY id DESC LIMIT 1",
                         (address,)
                     )
                     if (res := await cur.fetchone()) is None:
