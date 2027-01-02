@@ -70,6 +70,8 @@ async def execute_instruction(instruction: Instruction, program: Program, regist
     elif _is_type(literals, ECDSAVerifyInstruction):
         variant = literals.variant
         await ecdsa_verify_ops(literals.operands, literals.destination, registers, finalize_state, variant, db, program)
+    elif _is_type(literals, SignatureVerifyInstruction):
+        await signature_verify_ops(literals, registers, finalize_state, db, program)
     elif _is_type(literals, SnarkVerifyInstruction):
         variant = literals.variant
         await snark_verify_ops(literals.operands, literals.destination, registers, finalize_state, variant, db, program)
@@ -383,6 +385,19 @@ async def ecdsa_verify_ops(operands: tuple[Operand, Operand, Operand], destinati
         )
     )
     store_plaintext_to_register(res, destination, registers)
+
+async def signature_verify_ops(instruction: SignatureVerifyInstruction[Any], registers: Registers,
+                               finalize_state: FinalizeState, db: Database, program: Program):
+    operand_bytes: list[bytes] = []
+    for operand in instruction.operands:
+        op = await load_plaintext_from_operand(operand, registers, finalize_state, db, program)
+        operand_bytes.append(PlaintextValue(plaintext=op).dump())
+    try:
+        result = aleo_explorer_rust.signature_verify_ops(int(instruction.variant), operand_bytes)
+    except ValueError as e:
+        raise RustExecuteError(e) from e
+    res = LiteralPlaintext(literal=Literal(type_=Literal.Type.Boolean, primitive=bool_(result)))
+    store_plaintext_to_register(res, instruction.destination, registers)
 
 async def snark_verify_ops(operands: Vec[Operand, FixedSize[4]], destination: Register, registers: Registers, finalize_state: FinalizeState, variant: int, db: Database, program: Program):
     op1 = await load_plaintext_from_operand(operands[0], registers, finalize_state, db, program)

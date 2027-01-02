@@ -7,7 +7,7 @@ from aleo_types.cached import cached_get_key_id, cached_get_mapping_id
 from db import Database
 from interpreter.finalizer import execute_finalizer, ExecuteError, mapping_cache_read, \
     profile  # pyright: ignore [reportAttributeAccessIssue, reportUnknownVariableType]
-from interpreter.utils import FinalizeState
+from interpreter.utils import FinalizeState, load_active_program
 from util.global_cache import global_mapping_cache, global_program_cache, get_program, MappingCache, MappingCacheDict
 
 
@@ -194,7 +194,7 @@ async def build_async_order(db: Database, transition_ids: list[TransitionID], pr
 
 @profile
 async def finalize_execute(db: Database, cur: psycopg.AsyncCursor[dict[str, Any]], finalize_state: FinalizeState,
-                           confirmed_transaction: ConfirmedTransaction
+                           confirmed_transaction: ConfirmedTransaction, proof_switch_active: bool = False
                            ) -> tuple[list[FinalizeOperation], list[dict[str, Any]], Optional[str]]:
     expected_operations = list(confirmed_transaction.finalize)
     local_mapping_cache: dict[Field, MappingCacheDict] = {}
@@ -216,9 +216,10 @@ async def finalize_execute(db: Database, cur: psycopg.AsyncCursor[dict[str, Any]
     else:
         raise NotImplementedError
     operations: list[dict[str, Any]] = []
-    reject_reason: str | None = None
-    transition = execution.transitions[-1]
-    if len(transition.outputs) != 0:
+    skip_execution = proof_switch_active and isinstance(confirmed_transaction, RejectedExecute)
+    reject_reason: str | None = "proofs are disabled" if skip_execution else None
+    transition = None if skip_execution else execution.transitions[-1]
+    if transition is not None and len(transition.outputs) != 0:
         maybe_future_output = transition.outputs[-1]
         if isinstance(maybe_future_output, FutureTransitionOutput):
             future_option = maybe_future_output.future
@@ -286,16 +287,125 @@ async def finalize_execute(db: Database, cur: psycopg.AsyncCursor[dict[str, Any]
             operations.extend(await _execute_public_fee(db, cur, finalize_state, transition, MappingCache(), {}, True))
     return expected_operations, operations, reject_reason
 
-async def _deployments_frozen(db: Database, height: int) -> bool:
-    program_id = "aleo_protocol_controls.aleo"
-    key = LiteralPlaintext(literal=Literal(type_=Literal.Type.U8, primitive=u8(0)))
-    raw = await db.get_mapping_value(program_id, "freeze", cached_get_key_id(program_id, "freeze", key.dump()))
-    if raw is None:
-        return False
-    window = cast(StructPlaintext, cast(PlaintextValue, Value.load(BytesIO(raw))).plaintext)
+_CONTROLS = "aleo_protocol_controls.aleo"
+
+
+def _window_bounds(window: StructPlaintext) -> tuple[int, int]:
     start = cast(LiteralPlaintext, window.get_member(Identifier(value="start"))).literal.primitive
     end = cast(LiteralPlaintext, window.get_member(Identifier(value="end"))).literal.primitive
-    return cast(u32, start) <= height < cast(u32, end)
+    return int(cast(u32, start)), int(cast(u32, end))
+
+
+async def _control_active(db: Database, height: int, control_key: u8) -> bool:
+    key = LiteralPlaintext(literal=Literal(type_=Literal.Type.U8, primitive=control_key))
+    raw = await db.get_mapping_value(_CONTROLS, "freeze", cached_get_key_id(_CONTROLS, "freeze", key.dump()))
+    if raw is None:
+        return False
+    start, end = _window_bounds(cast(StructPlaintext, cast(PlaintextValue, Value.load(BytesIO(raw))).plaintext))
+    return start <= height < end
+
+
+async def _deployments_frozen(db: Database, height: int) -> bool:
+    return await _control_active(db, height, u8(0))
+
+
+async def _proof_switch_active(db: Database, height: int) -> bool:
+    return await _control_active(db, height, u8(1))
+
+
+async def _intent_read(program: str, mapping: str, key: Plaintext) -> Plaintext | None:
+    mapping_id = Field.loads(cached_get_mapping_id(program, mapping))
+    key_id = Field.loads(cached_get_key_id(program, mapping, key.dump()))
+    entry = await MappingCache()[mapping_id][key_id]
+    return cast(PlaintextValue, entry["value"]).plaintext if entry else None
+
+
+def _intent_update(program: str, mapping: str, key: Plaintext, plaintext: Plaintext, height: int) -> dict[str, Any]:
+    key_id = Field.loads(cached_get_key_id(program, mapping, key.dump()))
+    value = PlaintextValue(plaintext=plaintext)
+    return {
+        "type": FinalizeOperation.Type.UpdateKeyValue,
+        "mapping_id": Field.loads(cached_get_mapping_id(program, mapping)),
+        "key_id": key_id,
+        "value_id": Field.loads(aleo_explorer_rust.get_value_id(str(key_id), value.dump())),
+        "key": key,
+        "value": value,
+        "program_name": program,
+        "mapping_name": Identifier(value=mapping),
+        "height": height,
+        "from_transaction": True,
+    }
+
+
+async def _intent_u64(program: str, mapping: str, key: Plaintext) -> int:
+    value = await _intent_read(program, mapping, key)
+    return int(cast(u64, cast(LiteralPlaintext, value).literal.primitive)) if value is not None else 0
+
+
+async def _intent_fee(header: IntentHeader, height: int) -> dict[str, Any]:
+    signer = LiteralPlaintext(literal=Literal(type_=Literal.Type.Address, primitive=header.signer))
+    balance = await _intent_u64("credits.aleo", "account", signer)
+    remaining = u64(balance - int(header.base_fee) - int(header.priority_fee))
+    value = LiteralPlaintext(literal=Literal(type_=Literal.Type.U64, primitive=remaining))
+    return _intent_update("credits.aleo", "account", signer, value, height)
+
+
+async def finalize_builtin(finalize_state: FinalizeState, confirmed_transaction: ConfirmedTransaction
+                           ) -> tuple[list[FinalizeOperation], list[dict[str, Any]], Optional[str]]:
+    transaction = cast(BuiltinTransaction, confirmed_transaction.transaction)
+    height = int(finalize_state.block_height)
+    operations = [await _intent_fee(transaction.header, height)]
+    if isinstance(confirmed_transaction, RejectedBuiltin):
+        return confirmed_transaction.finalize, operations, "(detailed reason not available)"
+
+    vote = cast(ProtocolVote, transaction.payload)
+    key = LiteralPlaintext(literal=Literal(type_=Literal.Type.U8, primitive=vote.control_key))
+    if vote.action == 2:
+        start = end = 0
+    elif vote.action != 1:
+        raise ValueError("invalid protocol vote action")
+    elif vote.duration is None:
+        start, end = height + 1, u32.max
+    else:
+        start, end = height + 60, height + int(vote.duration)
+        previous = await _intent_read(_CONTROLS, "freeze", key)
+        if previous is not None:
+            old_start, old_end = _window_bounds(cast(StructPlaintext, previous))
+            if old_start <= height < old_end:
+                start = old_start
+    window = StructPlaintext(members=Vec[Tuple[Identifier, Plaintext], u8]([
+        Tuple[Identifier, Plaintext]((Identifier(value=name), LiteralPlaintext(literal=Literal(type_=Literal.Type.U32, primitive=u32(number)))))
+        for name, number in (("start", start), ("end", end))
+    ]))
+    nonce = await _intent_u64(_CONTROLS, "nonce", key)
+    next_nonce = LiteralPlaintext(literal=Literal(type_=Literal.Type.U64, primitive=u64(nonce + 1)))
+    operations.append(_intent_update(_CONTROLS, "freeze", key, window, height))
+    operations.append(_intent_update(_CONTROLS, "nonce", key, next_nonce, height))
+    return confirmed_transaction.finalize, operations, None
+
+
+async def finalize_signed_execution(db: Database, cur: psycopg.AsyncCursor[dict[str, Any]], finalize_state: FinalizeState,
+                                    confirmed_transaction: ConfirmedTransaction
+                                    ) -> tuple[list[FinalizeOperation], list[dict[str, Any]], Optional[str]]:
+    transaction = cast(SignedExecutionTransaction, confirmed_transaction.transaction)
+    fee = await _intent_fee(transaction.header, int(finalize_state.block_height))
+    if isinstance(confirmed_transaction, RejectedSignedExecution):
+        return confirmed_transaction.finalize, [fee], "(detailed reason not available)"
+
+    call = cast(SignedCall, transaction.payload)
+    if call.program_id != "credits.aleo":
+        raise ValueError("invalid signed execution program")
+    inputs: list[Value] = [PlaintextValue(plaintext=value) for value in call.inputs]
+    if str(call.function_name) in ("bond_validator", "bond_public", "unbond_public", "set_validator_state", "transfer_public"):
+        inputs.insert(0, PlaintextValue(plaintext=fee["key"]))
+    elif call.function_name != "claim_unbond_public":
+        raise ValueError("invalid signed execution function")
+    program = await load_active_program(db, "credits.aleo", finalize_state)
+    # Keep the fee visible to finalize while staging all writes until the operations match.
+    local_cache = {fee["mapping_id"]: {fee["key_id"]: {"key": fee["key"], "value": fee["value"]}}}
+    operations = await execute_finalizer(db, cur, finalize_state, [TransitionID(b"\x00" * 32)], set(),
+                                         program, call.function_name, inputs, MappingCache(), local_cache, False)
+    return confirmed_transaction.finalize, [fee, *operations], None
 
 
 @profile  # pyright: ignore [reportUntypedFunctionDecorator]
@@ -310,10 +420,17 @@ async def finalize_block(db: Database, cur: psycopg.AsyncCursor[dict[str, Any]],
                 if not await db.mapping_id_exists(mapping_id):
                     await Database.initialize_mapping(cur, mapping_id, str(program.id), str(mapping))
     deployments_frozen = (
-        Network.get_builtin_program_at("aleo_protocol_controls.aleo", height) is not None
+        Network.get_builtin_program_at(_CONTROLS, height) is not None
         and any(isinstance(tx, RejectedDeploy) for tx in block.transactions.transactions)
         and await _deployments_frozen(db, height)
     )
+    v25_active = Network.consensus_v25_height is not None and height >= Network.consensus_v25_height
+    proof_switch_active = (
+        v25_active
+        and any(isinstance(tx, (RejectedDeploy, RejectedExecute)) for tx in block.transactions.transactions)
+        and await _proof_switch_active(db, height)
+    )
+    deployments_frozen = deployments_frozen or proof_switch_active
     reject_reasons: list[Optional[str]] = []
     for confirmed_transaction in block.transactions.transactions:
         confirmed_transaction: ConfirmedTransaction
@@ -321,7 +438,11 @@ async def finalize_block(db: Database, cur: psycopg.AsyncCursor[dict[str, Any]],
         if confirmed_transaction.type in [CTType.AcceptedDeploy, CTType.RejectedDeploy]:
             expected_operations, operations, reject_reason = await finalize_deploy(db, cur, finalize_state, confirmed_transaction, deployments_frozen)
         elif confirmed_transaction.type in [CTType.AcceptedExecute, CTType.RejectedExecute]:
-            expected_operations, operations, reject_reason = await finalize_execute(db, cur, finalize_state, confirmed_transaction)
+            expected_operations, operations, reject_reason = await finalize_execute(db, cur, finalize_state, confirmed_transaction, proof_switch_active)
+        elif confirmed_transaction.type in [CTType.AcceptedBuiltin, CTType.RejectedBuiltin]:
+            expected_operations, operations, reject_reason = await finalize_builtin(finalize_state, confirmed_transaction)
+        elif confirmed_transaction.type in [CTType.AcceptedSignedExecution, CTType.RejectedSignedExecution]:
+            expected_operations, operations, reject_reason = await finalize_signed_execution(db, cur, finalize_state, confirmed_transaction)
         else:
             raise NotImplementedError
 
@@ -358,6 +479,12 @@ async def finalize_block(db: Database, cur: psycopg.AsyncCursor[dict[str, Any]],
                 raise
 
         await execute_operations(cur, filter(lambda x: x["type"] != FinalizeOperation.Type.InitializeMapping, operations))
+        if isinstance(confirmed_transaction.transaction, IntentTransaction):
+            cache = MappingCache()
+            for op in operations:
+                cache[op["mapping_id"]][op["key_id"]] = (
+                    None if op["type"] == FinalizeOperation.Type.RemoveKeyValue else {"key": op["key"], "value": op["value"]}
+                )
         reject_reasons.append(reject_reason)
     return reject_reasons
 
