@@ -232,6 +232,9 @@ def disasm_get_record_dynamic(value: GetRecordDynamicInstruction) -> str:
 def disasm_snark_verify(value: SnarkVerifyInstruction[Any]) -> str:
     return f"{' '.join(disasm_operand(op) for op in value.operands)} into {disasm_register(value.destination)}"
 
+def disasm_signature_verify(value: SignatureVerifyInstruction[Any]) -> str:
+    return f"{' '.join(disasm_operand(op) for op in value.operands)} into {disasm_register(value.destination)}"
+
 def disasm_instruction(value: Instruction) -> str:
     inst_str = f"{instruction_type_to_str(value.type)} "
     literals = value.literals
@@ -253,14 +256,16 @@ def disasm_instruction(value: Instruction) -> str:
         return inst_str + disasm_deserialize(literals)
     elif isinstance(literals, SerializeInstruction):
         return inst_str + disasm_serialize(literals)
-    elif isinstance(literals, ECDSAVerifyInstruction):  # pyright: ignore [reportUnnecessaryIsInstance] future proof
-        return inst_str + disasm_ecdsa_verify(literals)
     elif isinstance(literals, CallDynamicInstruction):
         return inst_str + disasm_call_dynamic(literals)
     elif isinstance(literals, GetRecordDynamicInstruction):
         return inst_str + disasm_get_record_dynamic(literals)
     elif isinstance(literals, SnarkVerifyInstruction):
         return inst_str + disasm_snark_verify(literals)
+    elif isinstance(literals, SignatureVerifyInstruction):
+        return inst_str + disasm_signature_verify(literals)
+    elif isinstance(literals, ECDSAVerifyInstruction):  # pyright: ignore [reportUnnecessaryIsInstance] future proof
+        return inst_str + disasm_ecdsa_verify(literals)
     else:
         raise ValueError("unknown instruction type")
 

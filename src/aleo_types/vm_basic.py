@@ -47,7 +47,7 @@ class AleoID(AleoIDProtocol, JSONSerialize):
     def __eq__(self, other: object):
         if not isinstance(other, AleoID):
             return False
-        return self._data == other._data
+        return self._prefix == other._prefix and self._data == other._data
 
 
 class AleoObject(AleoIDProtocol, JSONSerialize):
@@ -97,6 +97,10 @@ class BlockHash(AleoID):
 
 class StateRoot(AleoID):
     _prefix = "sr"
+
+
+class CommitmentsRoot(AleoID):
+    _prefix = "cr"
 
 
 class TransactionID(AleoID):

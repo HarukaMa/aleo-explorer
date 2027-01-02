@@ -3133,47 +3133,78 @@ class Transition(Serializable, JSONSerialize):
         }
 
 
-class Fee(Serializable, JSONSerialize):
-    version = u8(1)
-
-    def __init__(self, *, transition: Transition, global_state_root: StateRoot, proof: Option[Proof]):
-        self.transition = transition
+class _InclusionRoot:
+    def __init__(self, global_state_root: StateRoot | None, commitments_root: CommitmentsRoot | None):
+        if (global_state_root is None) == (commitments_root is None):
+            raise ValueError("expected exactly one inclusion root")
         self.global_state_root = global_state_root
-        self.proof = proof
+        self.commitments_root = commitments_root
+
+    @property
+    def version(self) -> u8:
+        return u8(2 if self.commitments_root is not None else 1)
+
+    @staticmethod
+    def _load_root(version: u8, data: BytesIO) -> tuple[StateRoot | None, CommitmentsRoot | None]:
+        if version == 1:
+            return StateRoot.load(data), None
+        if version == 2:
+            return None, CommitmentsRoot.load(data)
+        raise ValueError("invalid inclusion root version")
+
+    def _dump_root(self) -> bytes:
+        if self.commitments_root is not None:
+            return self.commitments_root.dump()
+        assert self.global_state_root is not None
+        return self.global_state_root.dump()
+
+    def _root_json(self) -> dict[str, str]:
+        if self.commitments_root is not None:
+            return {"commitments_root": str(self.commitments_root)}
+        return {"global_state_root": str(self.global_state_root)}
+
+
+class Fee(_InclusionRoot, Serializable, JSONSerialize):
+    def __init__(self, *, transition: Transition, global_state_root: StateRoot | None = None,
+                 proof: Option[Proof] | None = None, commitments_root: CommitmentsRoot | None = None,
+                 signature: Signature | None = None, tvk: Field | None = None):
+        super().__init__(global_state_root, commitments_root)
+        self.transition = transition
+        self.proof = proof if proof is not None else Option[Proof](None)
+        if (signature is None) != (tvk is None) or (signature is not None and self.proof.value is not None):
+            raise ValueError("invalid fee authorization")
+        self.signature = signature
+        self.tvk = tvk
 
     def dump(self) -> bytes:
-        res = b""
-        res += self.version.dump()
-        res += self.transition.dump()
-        res += self.global_state_root.dump()
-        res += self.proof.dump()
-        return res
+        res = self.version.dump() + self.transition.dump() + self._dump_root()
+        if self.signature is not None and self.tvk is not None:
+            return res + u8(2).dump() + self.signature.dump() + self.tvk.dump()
+        return res + self.proof.dump()
 
     @classmethod
     def load(cls, data: BytesIO):
         version = u8.load(data)
-        if version != cls.version:
-            raise ValueError(f"version mismatch: expected {cls.version}, got {version}")
         transition = Transition.load(data)
-        global_state_root = StateRoot.load(data)
-        proof = Option[Proof].load(data)
-        return cls(transition=transition, global_state_root=global_state_root, proof=proof)
+        state, commitments = cls._load_root(version, data)
+        auth = u8.load(data)
+        if auth == 2:
+            return cls(transition=transition, global_state_root=state, commitments_root=commitments,
+                       signature=Signature.load(data), tvk=Field.load(data))
+        if int(auth) not in (0, 1):
+            raise ValueError("invalid fee authorization")
+        proof = Option[Proof](Proof.load(data) if auth == 1 else None)
+        return cls(transition=transition, global_state_root=state, commitments_root=commitments, proof=proof)
 
     def json(self, compatible: bool = False) -> JSONType:
-        if compatible:
-            return self.json_compatible()
-        data = super().json()
-        if not isinstance(data, dict):
-            raise ValueError("invalid json")
-        data["amount"] = self.amount
+        data: dict[str, Any] = {"transition": self.transition.json(compatible), **self._root_json()}
+        if self.signature is not None:
+            data.update(signature=str(self.signature), tvk=str(self.tvk))
+        elif self.proof.value is not None:
+            data["proof"] = self.proof.json(compatible)
+        if not compatible:
+            data["amount"] = self.amount
         return data
-
-    def json_compatible(self) -> JSONType:
-        return {
-            "transition": self.transition.json_compatible(),
-            "global_state_root": self.global_state_root.json_compatible(),
-            "proof": self.proof.json_compatible()
-        }
 
     @property
     def amount(self):
@@ -3204,32 +3235,29 @@ class Fee(Serializable, JSONSerialize):
         return int(get_primitive_from_public_input(fee_input)), int(get_primitive_from_public_input(priority_fee_input))
 
 
-class Execution(Serializable, JSONSerialize):
-    version = u8(1)
-
-    def __init__(self, *, transitions: Vec[Transition, u8], global_state_root: StateRoot,
-                 proof: Option[Proof]):
+class Execution(_InclusionRoot, Serializable, JSONSerialize):
+    def __init__(self, *, transitions: Vec[Transition, u8], global_state_root: StateRoot | None = None,
+                 proof: Option[Proof], commitments_root: CommitmentsRoot | None = None):
+        super().__init__(global_state_root, commitments_root)
         self.transitions = transitions
-        self.global_state_root = global_state_root
         self.proof = proof
 
     def dump(self) -> bytes:
-        res = b""
-        res += self.version.dump()
-        res += self.transitions.dump()
-        res += self.global_state_root.dump()
-        res += self.proof.dump()
-        return res
+        return self.version.dump() + self.transitions.dump() + self._dump_root() + self.proof.dump()
 
     @classmethod
     def load(cls, data: BytesIO):
         version = u8.load(data)
-        if version != cls.version:
-            raise ValueError(f"version mismatch: expected {cls.version}, got {version}")
         transitions = Vec[Transition, u8].load(data)
-        global_state_root = StateRoot.load(data)
-        proof = Option[Proof].load(data)
-        return cls(transitions=transitions, global_state_root=global_state_root, proof=proof)
+        state, commitments = cls._load_root(version, data)
+        return cls(transitions=transitions, global_state_root=state, commitments_root=commitments,
+                   proof=Option[Proof].load(data))
+
+    def json(self, compatible: bool = False) -> JSONType:
+        data: dict[str, Any] = {"transitions": self.transitions.json(compatible), **self._root_json()}
+        if self.proof.value is not None:
+            data["proof"] = self.proof.json(compatible)
+        return data
 
     @property
     def is_free_execution(self):
@@ -3308,16 +3336,17 @@ def _burnt_fee(base_fee: int, minimum_fee: int) -> int:
     return base_fee - minimum_fee
 
 
-FeeComponent = NamedTuple("FeeComponent", [
-    ("minimum_fee", int),
-    ("storage_cost", int),
-    ("synthesis_cost", int),
-    ("constructor_cost", int),
-    ("namespace_cost", int),
-    ("finalize_costs", list[int]),
-    ("priority_fee", int),
-    ("burnt", int),
-])
+class FeeComponent(NamedTuple):
+    minimum_fee: int
+    storage_cost: int
+    synthesis_cost: int
+    constructor_cost: int
+    namespace_cost: int
+    finalize_costs: list[int]
+    priority_fee: int
+    burnt: int
+    operation_cost: int = 0
+
 
 class Transaction(EnumBaseSerialize, RustEnum, Serializable, JSONSerialize):
     version = u8(1)
@@ -3326,13 +3355,15 @@ class Transaction(EnumBaseSerialize, RustEnum, Serializable, JSONSerialize):
         Deploy = 0
         Execute = 1
         Fee = 2
+        Builtin = 3
+        SignedExecution = 4
 
     id: TransactionID
     type: Type
     fee: Fee | Option[Fee]
 
     @classmethod
-    def load(cls, data: BytesIO):
+    def load(cls, data: BytesIO) -> Transaction:
         version = u8.load(data)
         type_ = cls.Type.load(data)
         if version != cls.version:
@@ -3343,6 +3374,10 @@ class Transaction(EnumBaseSerialize, RustEnum, Serializable, JSONSerialize):
             return ExecuteTransaction.load(data)
         elif type_ == cls.Type.Fee:
             return FeeTransaction.load(data)
+        elif type_ == cls.Type.Builtin:
+            return BuiltinTransaction.load(data)
+        elif type_ == cls.Type.SignedExecution:
+            return SignedExecutionTransaction.load(data)
         else:
             raise ValueError("incorrect type")
 
@@ -3426,6 +3461,192 @@ class FeeTransaction(Transaction):
         return cls(id_=id_, fee=fee)
 
 
+class IntentAuthorization(Serializable, JSONSerialize):
+    def __init__(self, *, signer: Address, signature: Signature):
+        self.signer = signer
+        self.signature = signature
+
+    def dump(self) -> bytes:
+        return u8(0).dump() + self.signer.dump() + self.signature.dump()
+
+    @classmethod
+    def load(cls, data: BytesIO):
+        if u8.load(data) != 0:
+            raise ValueError("invalid intent authorization kind")
+        return cls(signer=Address.load(data), signature=Signature.load(data))
+
+    def json(self, compatible: bool = False) -> JSONType:
+        return {"kind": 0, "address": str(self.signer), "signature": str(self.signature)}
+
+
+class ProtocolVote(Serializable, JSONSerialize):
+    tag = u8(12)
+    max_entries = 64
+
+    def __init__(self, *, network_id: u16, action: u8, duration: u32 | None, nonce: u64, expires: u32,
+                 entries: Vec[IntentAuthorization, u8]):
+        self.network_id = network_id
+        self.action = action
+        self.duration = duration
+        self.nonce = nonce
+        self.expires = expires
+        self.entries = entries
+
+    @property
+    def control_key(self) -> u8:
+        return u8(0 if self.duration is not None else 1)
+
+    def dump(self) -> bytes:
+        if len(self.entries) > self.max_entries:
+            raise ValueError("too many protocol vote entries")
+        res = self.tag.dump() + self.network_id.dump() + self.control_key.dump() + self.action.dump()
+        if self.duration is not None:
+            res += self.duration.dump()
+        return res + self.nonce.dump() + self.expires.dump() + self.entries.dump()
+
+    @classmethod
+    def load(cls, data: BytesIO):
+        if u8.load(data) != cls.tag:
+            raise ValueError("invalid builtin action")
+        network_id = u16.load(data)
+        control_key = u8.load(data)
+        if int(control_key) not in (0, 1):
+            raise ValueError("invalid protocol vote control key")
+        action = u8.load(data)
+        duration = u32.load(data) if control_key == 0 else None
+        nonce = u64.load(data)
+        expires = u32.load(data)
+        count = u8.load(data)
+        if count > cls.max_entries:
+            raise ValueError("too many protocol vote entries")
+        entries = Vec[IntentAuthorization, u8]([IntentAuthorization.load(data) for _ in range(count)])
+        return cls(network_id=network_id, action=action, duration=duration, nonce=nonce, expires=expires, entries=entries)
+
+    def json(self, compatible: bool = False) -> dict[str, Any]:
+        vote: dict[str, Any] = {"network_id": self.network_id, "action": self.action,
+                                "nonce": self.nonce, "expires": self.expires}
+        if self.duration is not None:
+            vote["duration"] = self.duration
+        else:
+            vote["system"] = "varuna"
+        return {"function": "protocol_vote", "vote": vote, "signatures": self.entries.json(compatible)}
+
+class SignedCall(Serializable, JSONSerialize):
+    max_inputs = 16
+
+    def __init__(self, *, program_id: ProgramID, edition: u16, function_name: Identifier, inputs: Vec[Plaintext, u8]):
+        self.program_id = program_id
+        self.edition = edition
+        self.function_name = function_name
+        self.inputs = inputs
+
+    def dump(self) -> bytes:
+        if len(self.inputs) > self.max_inputs:
+            raise ValueError("too many signed call inputs")
+        return self.program_id.dump() + self.edition.dump() + self.function_name.dump() + self.inputs.dump()
+
+    @classmethod
+    def load(cls, data: BytesIO):
+        program_id = ProgramID.load(data)
+        edition = u16.load(data)
+        function_name = Identifier.load(data)
+        count = u8.load(data)
+        if count > cls.max_inputs:
+            raise ValueError("too many signed call inputs")
+        inputs = Vec[Plaintext, u8]([Plaintext.load(data) for _ in range(count)])
+        return cls(program_id=program_id, edition=edition, function_name=function_name, inputs=inputs)
+
+    def json(self, compatible: bool = False) -> dict[str, Any]:
+        return {"program": str(self.program_id), "edition": self.edition, "function": str(self.function_name),
+                "inputs": [str(value) for value in self.inputs]}
+
+
+class IntentHeader(JSONSerialize):
+    body_version = u8(1)
+
+    def __init__(self, *, network: u16, genesis: BlockHash, salt: bytes, state_root: StateRoot, expires_at: u32,
+                 base_fee: u64, priority_fee: u64, signer: Address):
+        if len(salt) != 32:
+            raise ValueError("invalid intent salt length")
+        self.network = network
+        self.genesis = genesis
+        self.salt = salt
+        self.state_root = state_root
+        self.expires_at = expires_at
+        self.base_fee = base_fee
+        self.priority_fee = priority_fee
+        self.signer = signer
+
+    def dump_body(self, payload: ProtocolVote | SignedCall) -> bytes:
+        return (self.body_version.dump() + self.network.dump() + self.genesis.dump() + payload.dump() + self.salt
+                + self.state_root.dump() + self.expires_at.dump() + self.base_fee.dump() + self.priority_fee.dump()
+                + u8(0).dump() + self.signer.dump())
+
+    @classmethod
+    def load_body(cls, data: BytesIO, payload_type: type[ProtocolVote] | type[SignedCall]):
+        if u8.load(data) != cls.body_version:
+            raise ValueError("invalid intent body version")
+        network = u16.load(data)
+        genesis = BlockHash.load(data)
+        payload = payload_type.load(data)
+        salt = data.read(32)
+        state_root = StateRoot.load(data)
+        expires_at = u32.load(data)
+        base_fee = u64.load(data)
+        priority_fee = u64.load(data)
+        if u8.load(data) != 0:
+            raise ValueError("invalid intent signer kind")
+        header = cls(network=network, genesis=genesis, salt=salt, state_root=state_root, expires_at=expires_at,
+                     base_fee=base_fee, priority_fee=priority_fee, signer=Address.load(data))
+        return header, payload
+
+    def json(self, compatible: bool = False) -> dict[str, Any]:
+        return {"network": self.network, "genesis": str(self.genesis), "salt": list(self.salt),
+                "state_root": str(self.state_root), "expires_at": self.expires_at, "base_fee": self.base_fee,
+                "priority_fee": self.priority_fee, "signer": str(self.signer)}
+
+
+class IntentTransaction(Transaction):
+    payload_type: type[ProtocolVote] | type[SignedCall]
+
+    def __init__(self, *, id_: TransactionID, header: IntentHeader, payload: ProtocolVote | SignedCall,
+                 authorization: IntentAuthorization):
+        if not isinstance(payload, self.payload_type):
+            raise ValueError("invalid intent payload")
+        if authorization.signer != header.signer:
+            raise ValueError("intent authorization does not match signer")
+        self.id = id_
+        self.header = header
+        self.payload = payload
+        self.authorization = authorization
+        self.fee = Option[Fee](None)
+
+    def dump(self) -> bytes:
+        return (self.version.dump() + self.type.dump() + self.id.dump() + self.header.dump_body(self.payload)
+                + self.authorization.dump())
+
+    @classmethod
+    def load(cls, data: BytesIO):
+        id_ = TransactionID.load(data)
+        header, payload = IntentHeader.load_body(data, cls.payload_type)
+        return cls(id_=id_, header=header, payload=payload, authorization=IntentAuthorization.load(data))
+
+    def json(self, compatible: bool = False) -> JSONType:
+        name = enum_name_convert(self.type.name)
+        body = self.header.json(compatible) | self.payload.json(compatible)
+        return {"type": name, "id": str(self.id), name: {"body": body, "authorization": list(self.authorization.dump())}}
+
+
+class BuiltinTransaction(IntentTransaction):
+    type = Transaction.Type.Builtin
+    payload_type = ProtocolVote
+
+
+class SignedExecutionTransaction(IntentTransaction):
+    type = Transaction.Type.SignedExecution
+    payload_type = SignedCall
+
+
 class FinalizeOperation(EnumBaseSerialize, RustEnum, Serializable, JSONSerialize):
     class Type(IntEnumu8):
         InitializeMapping = 0
@@ -3462,6 +3683,10 @@ class ConfirmedTransaction(EnumBaseSerialize, RustEnum, Serializable, JSONSerial
         AcceptedExecute = 1
         RejectedDeploy = 2
         RejectedExecute = 3
+        AcceptedBuiltin = 4
+        RejectedBuiltin = 5
+        AcceptedSignedExecution = 6
+        RejectedSignedExecution = 7
 
     type: Type
     index: u32
@@ -3469,7 +3694,7 @@ class ConfirmedTransaction(EnumBaseSerialize, RustEnum, Serializable, JSONSerial
     finalize: Vec[FinalizeOperation, u16]
 
     @classmethod
-    def load(cls, data: BytesIO):
+    def load(cls, data: BytesIO) -> ConfirmedTransaction:
         type_ = cls.Type.load(data)
         if type_ == cls.Type.AcceptedDeploy:
             return AcceptedDeploy.load(data)
@@ -3479,12 +3704,27 @@ class ConfirmedTransaction(EnumBaseSerialize, RustEnum, Serializable, JSONSerial
             return RejectedDeploy.load(data)
         elif type_ == cls.Type.RejectedExecute:
             return RejectedExecute.load(data)
+        elif type_ == cls.Type.AcceptedBuiltin:
+            return AcceptedBuiltin.load(data)
+        elif type_ == cls.Type.RejectedBuiltin:
+            return RejectedBuiltin.load(data)
+        elif type_ == cls.Type.AcceptedSignedExecution:
+            return AcceptedSignedExecution.load(data)
+        elif type_ == cls.Type.RejectedSignedExecution:
+            return RejectedSignedExecution.load(data)
         else:
             raise ValueError("incorrect type")
 
     async def get_fee_breakdown(self, db: "Database", block_height: int | None = None) -> FeeComponent:
         import aleo_explorer_rust
         from node import Network
+        if isinstance(self, (AcceptedBuiltin, AcceptedSignedExecution)):
+            tx = self.transaction
+            if not isinstance(tx, (BuiltinTransaction, SignedExecutionTransaction)):
+                raise RuntimeError("bad accepted intent transaction")
+            minimum, storage, operation, compute = aleo_explorer_rust.intent_cost(tx.dump(), int(Network.network_id))
+            return FeeComponent(minimum, storage, 0, 0, 0, [compute] if compute else [], int(tx.header.priority_fee),
+                                _burnt_fee(int(tx.header.base_fee), minimum), operation_cost=operation)
         if block_height is None:
             info = await db.get_block_info_by_transaction_id(str(self.transaction.id))
             if info is None:
@@ -3662,42 +3902,59 @@ class RemoveMapping(FinalizeOperation):
         return cls(mapping_id=mapping_id)
 
 
-class AcceptedDeploy(ConfirmedTransaction):
+class _IndexedTransaction(ConfirmedTransaction):
+    def __init__(self, *, index: u32, transaction: Transaction, finalize: Vec[FinalizeOperation, u16]):
+        self.index = index
+        self.transaction = transaction
+        self.finalize = finalize
+
+    def dump(self) -> bytes:
+        return self.type.dump() + self.index.dump() + self.transaction.dump() + self.finalize.dump()
+
+    @classmethod
+    def load(cls, data: BytesIO):
+        index = u32.load(data)
+        transaction = Transaction.load(data)
+        finalize = Vec[FinalizeOperation, u16].load(data)
+        return cls(index=index, transaction=transaction, finalize=finalize)
+
+
+class _ConfirmedIntent(_IndexedTransaction):
+    def __init__(self, *, index: u32, transaction: Transaction, finalize: Vec[FinalizeOperation, u16]):
+        builtin = self.type in (self.Type.AcceptedBuiltin, self.Type.RejectedBuiltin)
+        if not isinstance(transaction, BuiltinTransaction if builtin else SignedExecutionTransaction):
+            raise ValueError("incorrect confirmed intent transaction type")
+        super().__init__(index=index, transaction=transaction, finalize=finalize)
+
+    def json(self, compatible: bool = False) -> JSONType:
+        status, name = enum_name_convert(self.type.name).split("_", 1)
+        return {"status": status, "type": name, "index": self.index, "transaction": self.transaction.json(compatible),
+                "finalize": self.finalize.json(compatible)}
+
+
+class AcceptedDeploy(_IndexedTransaction):
     type = ConfirmedTransaction.Type.AcceptedDeploy
 
-    def __init__(self, *, index: u32, transaction: Transaction, finalize: Vec[FinalizeOperation, u16]):
-        self.index = index
-        self.transaction = transaction
-        self.finalize = finalize
 
-    def dump(self) -> bytes:
-        return self.type.dump() + self.index.dump() + self.transaction.dump() + self.finalize.dump()
-
-    @classmethod
-    def load(cls, data: BytesIO):
-        index = u32.load(data)
-        transaction = Transaction.load(data)
-        finalize = Vec[FinalizeOperation, u16].load(data)
-        return cls(index=index, transaction=transaction, finalize=finalize)
-
-
-class AcceptedExecute(ConfirmedTransaction):
+class AcceptedExecute(_IndexedTransaction):
     type = ConfirmedTransaction.Type.AcceptedExecute
 
-    def __init__(self, *, index: u32, transaction: Transaction, finalize: Vec[FinalizeOperation, u16]):
-        self.index = index
-        self.transaction = transaction
-        self.finalize = finalize
 
-    def dump(self) -> bytes:
-        return self.type.dump() + self.index.dump() + self.transaction.dump() + self.finalize.dump()
+class AcceptedBuiltin(_ConfirmedIntent):
+    type = ConfirmedTransaction.Type.AcceptedBuiltin
 
-    @classmethod
-    def load(cls, data: BytesIO):
-        index = u32.load(data)
-        transaction = Transaction.load(data)
-        finalize = Vec[FinalizeOperation, u16].load(data)
-        return cls(index=index, transaction=transaction, finalize=finalize)
+
+class RejectedBuiltin(_ConfirmedIntent):
+    type = ConfirmedTransaction.Type.RejectedBuiltin
+
+
+class AcceptedSignedExecution(_ConfirmedIntent):
+    type = ConfirmedTransaction.Type.AcceptedSignedExecution
+
+
+class RejectedSignedExecution(_ConfirmedIntent):
+    type = ConfirmedTransaction.Type.RejectedSignedExecution
+
 
 class Rejected(EnumBaseSerialize, RustEnum, Serializable, JSONSerialize):
     class Type(IntEnumu8):
@@ -3821,6 +4078,8 @@ class Transactions(Serializable, JSONSerialize):
                 fee = cast(Option[Fee], tx.fee)
                 if fee.value is not None:
                     total += fee.value.amount[1]
+            elif isinstance(tx, (BuiltinTransaction, SignedExecutionTransaction)):
+                total += int(tx.header.priority_fee)
         return total
 
 class BlockHeaderMetadata(Serializable, JSONSerialize):
@@ -3871,10 +4130,15 @@ class BlockHeaderMetadata(Serializable, JSONSerialize):
 
 
 class BlockHeader(Serializable, JSONSerialize):
-    version = u8(1)
+    commitments_root: CommitmentsRoot | None = None
+
+    @property
+    def version(self) -> u8:
+        return u8(2 if self.commitments_root is not None else 1)
 
     def __init__(self, *, previous_state_root: StateRoot, transactions_root: Field, finalize_root: Field,
-                 ratifications_root: Field, solutions_root: Field, subdag_root: Field, metadata: BlockHeaderMetadata):
+                 ratifications_root: Field, solutions_root: Field, subdag_root: Field, metadata: BlockHeaderMetadata,
+                 commitments_root: CommitmentsRoot | None = None):
         self.previous_state_root = previous_state_root
         self.transactions_root = transactions_root
         self.finalize_root = finalize_root
@@ -3882,15 +4146,20 @@ class BlockHeader(Serializable, JSONSerialize):
         self.solutions_root = solutions_root
         self.subdag_root = subdag_root
         self.metadata = metadata
+        if commitments_root is not None:
+            self.commitments_root = commitments_root
 
     def dump(self) -> bytes:
         return self.version.dump() + self.previous_state_root.dump() + self.transactions_root.dump() \
                + self.finalize_root.dump() + self.ratifications_root.dump() + self.solutions_root.dump() \
-               + self.subdag_root.dump() + self.metadata.dump()
+               + self.subdag_root.dump() + self.metadata.dump() \
+               + (self.commitments_root.dump() if self.commitments_root is not None else b"")
 
     @classmethod
     def load(cls, data: BytesIO):
         version = u8.load(data)
+        if int(version) not in (1, 2):
+            raise ValueError("invalid header version")
         previous_state_root = StateRoot.load(data)
         transactions_root = Field.load(data)
         finalize_root = Field.load(data)
@@ -3898,11 +4167,11 @@ class BlockHeader(Serializable, JSONSerialize):
         solutions_root = Field.load(data)
         subdag_root = Field.load(data)
         metadata = BlockHeaderMetadata.load(data)
-        if version != cls.version:
-            raise ValueError("invalid header version")
+        commitments_root = CommitmentsRoot.load(data) if version == 2 else None
         return cls(previous_state_root=previous_state_root, transactions_root=transactions_root,
                    finalize_root=finalize_root, ratifications_root=ratifications_root,
-                   solutions_root=solutions_root, subdag_root=subdag_root, metadata=metadata)
+                   solutions_root=solutions_root, subdag_root=subdag_root, metadata=metadata,
+                   commitments_root=commitments_root)
 
 
 class PartialSolution(Serializable, JSONSerialize):
@@ -4488,11 +4757,15 @@ class ConfirmedTxType(EnumBaseSerialize, RustEnum, Serializable):
         AcceptedExecute = 1
         RejectedDeploy = 2
         RejectedExecute = 3
+        AcceptedBuiltin = 4
+        RejectedBuiltin = 5
+        AcceptedSignedExecution = 6
+        RejectedSignedExecution = 7
 
     type: Type
 
     @classmethod
-    def load(cls, data: BytesIO):
+    def load(cls, data: BytesIO) -> ConfirmedTxType:
         type_ = cls.Type.load(data)
         if type_ == cls.Type.AcceptedDeploy:
             return AcceptedDeployType.load(data)
@@ -4502,36 +4775,53 @@ class ConfirmedTxType(EnumBaseSerialize, RustEnum, Serializable):
             return RejectedDeployType.load(data)
         elif type_ == cls.Type.RejectedExecute:
             return RejectedExecuteType.load(data)
+        elif type_ == cls.Type.AcceptedBuiltin:
+            return AcceptedBuiltinType.load(data)
+        elif type_ == cls.Type.RejectedBuiltin:
+            return RejectedBuiltinType.load(data)
+        elif type_ == cls.Type.AcceptedSignedExecution:
+            return AcceptedSignedExecutionType.load(data)
+        elif type_ == cls.Type.RejectedSignedExecution:
+            return RejectedSignedExecutionType.load(data)
         else:
             raise ValueError("incorrect type")
 
-class AcceptedDeployType(ConfirmedTxType):
+class _IndexedTxType(ConfirmedTxType):
+    def __init__(self, *, index: u32):
+        self.index = index
+
+    def dump(self) -> bytes:
+        return self.type.dump() + self.index.dump()
+
+    @classmethod
+    def load(cls, data: BytesIO):
+        index = u32.load(data)
+        return cls(index=index)
+
+
+class AcceptedDeployType(_IndexedTxType):
     type = ConfirmedTxType.Type.AcceptedDeploy
 
-    def __init__(self, *, index: u32):
-        self.index = index
 
-    def dump(self) -> bytes:
-        return self.type.dump() + self.index.dump()
-
-    @classmethod
-    def load(cls, data: BytesIO):
-        index = u32.load(data)
-        return cls(index=index)
-
-class AcceptedExecuteType(ConfirmedTxType):
+class AcceptedExecuteType(_IndexedTxType):
     type = ConfirmedTxType.Type.AcceptedExecute
 
-    def __init__(self, *, index: u32):
-        self.index = index
 
-    def dump(self) -> bytes:
-        return self.type.dump() + self.index.dump()
+class AcceptedBuiltinType(_IndexedTxType):
+    type = ConfirmedTxType.Type.AcceptedBuiltin
 
-    @classmethod
-    def load(cls, data: BytesIO):
-        index = u32.load(data)
-        return cls(index=index)
+
+class RejectedBuiltinType(_IndexedTxType):
+    type = ConfirmedTxType.Type.RejectedBuiltin
+
+
+class AcceptedSignedExecutionType(_IndexedTxType):
+    type = ConfirmedTxType.Type.AcceptedSignedExecution
+
+
+class RejectedSignedExecutionType(_IndexedTxType):
+    type = ConfirmedTxType.Type.RejectedSignedExecution
+
 
 class RejectedDeployType(ConfirmedTxType):
     type = ConfirmedTxType.Type.RejectedDeploy
@@ -4569,3 +4859,5 @@ class TransactionType(IntEnumu32):
     Deploy = 0
     Execute = 1
     Fee = 2
+    Builtin = 3
+    SignedExecution = 4

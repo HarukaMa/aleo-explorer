@@ -1573,6 +1573,37 @@ class SnarkVerifyInstruction(Serializable, JSONSerialize, Generic[V]):
         return cls(operands=operands, destination=destination)
 
 
+class SignatureVerifyInstruction(Serializable, JSONSerialize, Generic[V]):
+    variant: ClassVar[int]
+
+    class Type(IntEnum):
+        ECDSAVerifyP521Sha512 = 0
+        MLDSA65Verify = 1
+        MLDSA65VerifyCtx = 2
+
+    def __init__(self, *, operands: Vec[Operand, FixedSize[3]] | Vec[Operand, FixedSize[4]], destination: Register):
+        if len(operands) != (4 if self.variant == self.Type.MLDSA65VerifyCtx else 3):
+            raise ValueError("invalid signature verification operand count")
+        self.operands = operands
+        self.destination = destination
+
+    @tp_cache
+    def __class_getitem__(cls, item: Any) -> TType[Self]:
+        variant = variant_value(item)
+        return specialize(SignatureVerifyInstruction, f"{variant}", variant=variant)
+
+    def dump(self) -> bytes:
+        return self.operands.dump() + self.destination.dump()
+
+    @classmethod
+    def load(cls, data: BytesIO):
+        if cls.variant == cls.Type.MLDSA65VerifyCtx:
+            operands = Vec[Operand, FixedSize[4]].load(data)
+        else:
+            operands = Vec[Operand, FixedSize[3]].load(data)
+        return cls(operands=operands, destination=Register.load(data))
+
+
 class ECDSAVerifyInstruction(Serializable, JSONSerialize, Generic[V]):
     variant: ClassVar[int]
 
@@ -1767,6 +1798,9 @@ class Instruction(Serializable, JSONSerialize):
         CommitBHP1024Raw = auto()
         CommitPED64Raw = auto()
         CommitPED128Raw = auto()
+        ECDSAVerifyP521Sha512 = auto()
+        MLDSA65Verify = auto()
+        MLDSA65VerifyCtx = auto()
 
     type: Type
 
@@ -1902,6 +1936,9 @@ class Instruction(Serializable, JSONSerialize):
         Type.CommitBHP1024Raw: CommitInstruction[Variant[CommitInstruction.Type.CommitBHP1024Raw]],
         Type.CommitPED64Raw: CommitInstruction[Variant[CommitInstruction.Type.CommitPED64Raw]],
         Type.CommitPED128Raw: CommitInstruction[Variant[CommitInstruction.Type.CommitPED128Raw]],
+        Type.ECDSAVerifyP521Sha512: SignatureVerifyInstruction[Variant[SignatureVerifyInstruction.Type.ECDSAVerifyP521Sha512]],
+        Type.MLDSA65Verify: SignatureVerifyInstruction[Variant[SignatureVerifyInstruction.Type.MLDSA65Verify]],
+        Type.MLDSA65VerifyCtx: SignatureVerifyInstruction[Variant[SignatureVerifyInstruction.Type.MLDSA65VerifyCtx]],
     }
 
     # used by feature hash
@@ -2035,6 +2072,9 @@ class Instruction(Serializable, JSONSerialize):
         Type.CommitBHP1024Raw: "M",
         Type.CommitPED64Raw: "M",
         Type.CommitPED128Raw: "M",
+        Type.ECDSAVerifyP521Sha512: "A",
+        Type.MLDSA65Verify: "D",
+        Type.MLDSA65VerifyCtx: "K",
     }
 
     fee_map = {
@@ -2061,6 +2101,9 @@ class Instruction(Serializable, JSONSerialize):
         Type.CommitBHP1024Raw: -2,
         Type.CommitPED64Raw: -2,
         Type.CommitPED128Raw: -2,
+        Type.ECDSAVerifyP521Sha512: 540_000,
+        Type.MLDSA65Verify: 115_000,
+        Type.MLDSA65VerifyCtx: 115_000,
         Type.Div: -2,
         Type.DivWrapped: 500,
         Type.Double: 500,
@@ -2114,7 +2157,7 @@ class Instruction(Serializable, JSONSerialize):
         Type.Xor: 500,
     }
 
-    def __init__(self, *, type_: Type, literals: Literals[Any] | AssertInstruction[Any] | CallInstruction | CallDynamicInstruction | CastInstruction[Any] | CommitInstruction[Any] | HashInstruction[Any] | AsyncInstruction | DeserializeInstruction[V] | SerializeInstruction[V] | ECDSAVerifyInstruction[V] | GetRecordDynamicInstruction | SnarkVerifyInstruction[V]):
+    def __init__(self, *, type_: Type, literals: Literals[Any] | AssertInstruction[Any] | CallInstruction | CallDynamicInstruction | CastInstruction[Any] | CommitInstruction[Any] | HashInstruction[Any] | AsyncInstruction | DeserializeInstruction[V] | SerializeInstruction[V] | ECDSAVerifyInstruction[V] | GetRecordDynamicInstruction | SnarkVerifyInstruction[V] | SignatureVerifyInstruction[V]):
         self.type = type_
         self.literals = literals
 

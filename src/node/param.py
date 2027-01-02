@@ -43,6 +43,7 @@ class NetworkBase:
     consensus_v12_height: ClassVar[int]
     consensus_v13_height: ClassVar[int]
     consensus_v24_height: ClassVar[int | None]
+    consensus_v25_height: ClassVar[int | None]
 
     @classmethod
     def is_builtin_program(cls, program_id: str) -> bool:
