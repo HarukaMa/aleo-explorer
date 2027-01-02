@@ -95,6 +95,11 @@
                 {% call data_line("Solutions root") %}
                     <span class="mono">{{ block.header.solutions_root }}</span>
                 {% endcall %}
+                {% if block.header.commitments_root %}
+                {% call data_line("Commitments root") %}
+                    <span class="mono">{{ block.header.commitments_root }}</span>
+                {% endcall %}
+                {% endif %}
             </div>
 
             <div class="tabs-panel is-active" id="transactions">
@@ -123,6 +128,8 @@
                             <td class="mono">{{ tx.root_transition }}</td>
                         {% elif tx.type == "Deploy" %}
                             <td class="mono">{{ tx.program_id }}</td>
+                        {% else %}
+                            <td class="mono">{{ tx.action }}</td>
                         {% endif %}
                             <td>
                                 {{ tx.base_fee | format_aleo_credit | safe }} base
@@ -174,7 +181,7 @@
                     {% endfor %}
                     </tbody>
                 </table>
-                {% if block.solutions.value.solutions | count > 100 %}
+                {% if block.solutions.value is not none and block.solutions.value.solutions | count > 100 %}
                 Showing 100 items. <a href="/block_solutions?h={{ block.header.metadata.height }}">Show all</a>
                 {% endif %}
                 <h4>Aborted solutions</h4>

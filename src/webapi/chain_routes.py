@@ -11,8 +11,10 @@ from starlette.requests import Request
 
 from aleo_types import u64, DeployTransaction, ExecuteTransaction, FeeTransaction, RejectedDeploy, RejectedExecute, Fee, \
     FinalizeOperation, UpdateKeyValue, RemoveKeyValue, Value, Plaintext, Address, NodeType, Transaction, \
-    ConfirmedTransaction
+    ConfirmedTransaction, IntentTransaction, BuiltinTransaction, AcceptedBuiltin, RejectedBuiltin, \
+    AcceptedSignedExecution, RejectedSignedExecution
 from aleo_types.cached import cached_get_mapping_id, cached_get_key_id
+from aleo_types.serialize import enum_name_convert
 from aleo_types.vm_block import AcceptedDeploy, AcceptedExecute, Deployment, RejectedDeployment
 from db import Database
 from node.light_node import LightNodeState
@@ -47,11 +49,12 @@ async def _fee_breakdown(
     confirmed_transaction: ConfirmedTransaction | None,
     block_height: int | None,
 ) -> dict[str, Any]:
-    fee = transaction.fee
-    if isinstance(fee, Fee):
-        base_fee, priority_fee = fee.amount
-    elif fee.value is not None:
-        base_fee, priority_fee = fee.value.amount
+    if isinstance(transaction, IntentTransaction):
+        base_fee, priority_fee = int(transaction.header.base_fee), int(transaction.header.priority_fee)
+    elif isinstance(transaction.fee, Fee):
+        base_fee, priority_fee = transaction.fee.amount
+    elif transaction.fee.value is not None:
+        base_fee, priority_fee = transaction.fee.value.amount
     else:
         base_fee, priority_fee = 0, 0
 
@@ -61,9 +64,12 @@ async def _fee_breakdown(
     constructor_cost = 0
     namespace_cost = 0
     finalize_costs: list[int] = []
+    operation_cost = 0
     burnt_fee = 0
     split_fee = 0
-    if isinstance(confirmed_transaction, (AcceptedDeploy, AcceptedExecute)):
+    if isinstance(
+        confirmed_transaction, (AcceptedDeploy, AcceptedExecute, AcceptedBuiltin, AcceptedSignedExecution)
+    ):
         breakdown = await confirmed_transaction.get_fee_breakdown(db, block_height)
         minimum_fee = breakdown.minimum_fee
         storage_cost = breakdown.storage_cost
@@ -71,6 +77,7 @@ async def _fee_breakdown(
         constructor_cost = breakdown.constructor_cost
         namespace_cost = breakdown.namespace_cost
         finalize_costs = breakdown.finalize_costs
+        operation_cost = breakdown.operation_cost
         if priority_fee != breakdown.priority_fee:
             raise RuntimeError("fee mismatch")
         burnt_fee = breakdown.burnt
@@ -91,6 +98,7 @@ async def _fee_breakdown(
         "constructor_cost": u64(constructor_cost),
         "namespace_cost": u64(namespace_cost),
         "finalize_cost": u64(sum(finalize_costs)),
+        "operation_cost": u64(operation_cost),
         "finalize_costs": list(map(u64, finalize_costs)),
         "priority_fee": u64(priority_fee),
         "burnt_fee": u64(burnt_fee),
@@ -109,6 +117,15 @@ def _compact_deploy_transaction(transaction: DeployTransaction) -> dict[str, Any
         **vars(transaction),
         "deployment": _compact_deployment(transaction.deployment),
         "type": "deploy",
+    }
+
+def _compact_intent_transaction(transaction: IntentTransaction) -> dict[str, Any]:
+    return {
+        "id": transaction.id,
+        "type": enum_name_convert(transaction.type.name),
+        "header": transaction.header.json(),
+        "payload": transaction.payload.json(),
+        "authorization": transaction.authorization.json(),
     }
 
 def _compact_confirmed_transaction(
@@ -130,6 +147,15 @@ def _compact_confirmed_transaction(
                 "type": "deployment",
             },
             "type": "rejected_deploy",
+        }
+    if isinstance(
+        confirmed_transaction, (AcceptedBuiltin, RejectedBuiltin, AcceptedSignedExecution, RejectedSignedExecution)
+    ):
+        return {
+            "index": confirmed_transaction.index,
+            "transaction": _compact_intent_transaction(cast(IntentTransaction, confirmed_transaction.transaction)),
+            "finalize": confirmed_transaction.finalize,
+            "type": enum_name_convert(confirmed_transaction.type.name),
         }
     return confirmed_transaction
 
@@ -352,6 +378,20 @@ async def transaction_route(request: Request):
         else:
             return CJSONResponse({"error": "Internal error: invalid transaction type"}, status_code=500)
         original_txid = await db.get_rejected_transaction_original_id(tx_id)
+    elif isinstance(transaction, IntentTransaction):
+        transaction_type = "Builtin" if isinstance(transaction, BuiltinTransaction) else "SignedExecution"
+        if is_confirmed:
+            if confirmed_transaction is None:
+                return CJSONResponse({"error": "Internal error: should have tx"}, status_code=500)
+            if isinstance(confirmed_transaction, (RejectedBuiltin, RejectedSignedExecution)):
+                transaction_state = "Rejected"
+            else:
+                transaction_state = "Accepted"
+        else:
+            if aborted:
+                transaction_state = "Aborted"
+            else:
+                transaction_state = "Unconfirmed"
     else:
         return CJSONResponse({"error": "Unsupported transaction type"}, status_code=500)
 
@@ -400,6 +440,8 @@ async def transaction_route(request: Request):
         result["confirmed_transaction"] = _compact_confirmed_transaction(confirmed_transaction)
     elif isinstance(transaction, DeployTransaction):
         result["transaction"] = _compact_deploy_transaction(transaction)
+    elif isinstance(transaction, IntentTransaction):
+        result["transaction"] = _compact_intent_transaction(transaction)
     else:
         result["transaction"] = transaction
 

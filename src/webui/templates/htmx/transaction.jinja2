@@ -38,7 +38,7 @@
             {% call data_line("Transaction ID") %}
                 <span class="mono">{{ tx_id }}</span>
             {% endcall %}
-            {% if state == "Rejected" %}
+            {% if state == "Rejected" and original_txid %}
                 {% call data_line("Original transaction ID") %}
                     <span class="mono">{{ original_txid }}</span>
                 {% endcall %}
@@ -80,8 +80,8 @@
                 {{ state_label_with_reason(state, reject_reason) }}
             {% endcall %}
             {% if type == "Execute" %}
-                {% call data_line("Global state root") %}
-                <span class="mono">{{ global_state_root }}</span>
+                {% call data_line(inclusion_root_label) %}
+                <span class="mono">{{ inclusion_root }}</span>
                 {% endcall %}
                 {% call data_line("Proof") %}
                     {% if proof %}
@@ -116,6 +116,53 @@
                         {% endif %}
                     {% endcall %}
                 {% endif %}
+            {% elif type == "SignedExecution" %}
+                {% call data_line("Function") %}
+                    <a href="/program?id={{ call.program_id }}"><span class="mono">{{ call.program_id }}</span></a><span class="mono">/{{ call.function_name }}</span>
+                {% endcall %}
+                {% call data_line("Program edition") %}
+                    {{ call.edition }}
+                {% endcall %}
+            {% elif type == "Builtin" %}
+                {% call data_line("Vote") %}
+                    {{ vote.kind }}
+                {% endcall %}
+                {% call data_line("Action") %}
+                    {{ vote.action }}
+                {% endcall %}
+                {% if vote.duration is not none %}
+                    {% call data_line("Duration") %}
+                        {{ vote.duration | format_number | safe }} blocks
+                    {% endcall %}
+                {% endif %}
+                {% call data_line("Vote nonce") %}
+                    {{ vote.nonce }}
+                {% endcall %}
+                {% call data_line("Vote expires at block") %}
+                    {{ vote.expires | format_number | safe }}
+                {% endcall %}
+            {% endif %}
+            {% if type in ("Builtin", "SignedExecution") %}
+                {% call data_line("Signer") %}
+                    <span class="mono"><a href="/address?a={{ signer }}">{{ signer }}</a></span>
+                {% endcall %}
+                {% call data_line("Signature") %}
+                    <span class="mono">{{ intent_signature }}</span>
+                {% endcall %}
+                {% call data_line("State root") %}
+                    <span class="mono">{{ intent_state_root }}</span>
+                {% endcall %}
+                {% call data_line("Expires at block") %}
+                    {{ expires_at | format_number | safe }}
+                {% endcall %}
+            {% endif %}
+            {% if fee_signature %}
+                {% call data_line("Fee signature") %}
+                    <span class="mono">{{ fee_signature }}</span>
+                {% endcall %}
+                {% call data_line("Fee transition view key") %}
+                    <span class="mono">{{ fee_tvk }}</span>
+                {% endcall %}
             {% endif %}
             {% call data_line("Total fee") %}
                 {{ total_fee | format_aleo_credit | safe }} Aleo credits
@@ -137,6 +184,16 @@
                         <span class="box-drawing">├</span> Burnt fee: {{ burnt_fee | format_aleo_credit | safe }}<br>
                         <span class="box-drawing">└</span> Priority fee: {{ priority_fee | format_aleo_credit | safe }}<br>
                     {% endcall %}
+                {% elif type in ("Builtin", "SignedExecution") %}
+                    {% call sub_data_line("Breakdown") %}
+                        <span class="box-drawing">&#x251C;</span> Storage fee: {{ storage_cost | format_aleo_credit | safe }}<br>
+                        {% if operation_cost %}
+                        <span class="box-drawing">&#x251C;</span> Operation fee: {{ operation_cost | format_aleo_credit | safe }}<br>
+                        {% endif %}
+                        <span class="box-drawing">&#x251C;</span> Finalize fee: {{ finalize_costs | sum | format_aleo_credit | safe }}<br>
+                        <span class="box-drawing">&#x251C;</span> Burnt fee: {{ burnt_fee | format_aleo_credit | safe }}<br>
+                        <span class="box-drawing">&#x2514;</span> Priority fee: {{ priority_fee | format_aleo_credit | safe }}<br>
+                    {% endcall %}
                 {% endif %}
             {% else %}
                 {% call sub_data_line("Breakdown") %}
@@ -147,7 +204,11 @@
         </div>
 
         <ul class="tabs" data-tabs id="transaction-tabs">
+        {% if type in ("Builtin", "SignedExecution") %}
+            <li class="tabs-title is-active"><a href="#intent">{% if type == "Builtin" %}Signatures{% else %}Inputs{% endif %}</a></li>
+        {% else %}
             <li class="tabs-title is-active"><a href="#transitions">Transitions</a></li>
+        {% endif %}
         {% if state != "Unconfirmed" %}
             <li class="tabs-title"><a href="#mapping-operations">Mapping operations</a></li>
             {% if type == "Execute" %}<li class="tabs-title"><a href="#finalize-graph">Finalize call graph</a></li>{% endif %}
@@ -155,6 +216,30 @@
         </ul>
 
         <div class="tabs-content table-wrap" data-tabs-content="transaction-tabs">
+        {% if type in ("Builtin", "SignedExecution") %}
+            <div class="tabs-panel is-active" id="intent">
+                <table class="unstriped">
+                    <thead>
+                    <tr>
+                        <td>Index</td>
+                        <td>{% if type == "Builtin" %}Signer{% else %}Value{% endif %}</td>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    {% for item in (vote.signers if type == "Builtin" else call.inputs) %}
+                        <tr>
+                            <td>{{ loop.index0 }}</td>
+                            {% if type == "Builtin" %}
+                            <td><span class="mono"><a href="/address?a={{ item }}">{{ item }}</a></span></td>
+                            {% else %}
+                            <td><span class="mono">{{ item }}</span></td>
+                            {% endif %}
+                        </tr>
+                    {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        {% else %}
             <div class="tabs-panel is-active" id="transitions">
                 {% if type == "Deploy" %}<h4>Fee transition</h4>{% endif %}
                 <table id="transitions-table" class="unstriped">
@@ -213,6 +298,7 @@
                     </div>
                 {% endif %}
             </div>
+        {% endif %}
 
         {% if state != "Unconfirmed" %}
 

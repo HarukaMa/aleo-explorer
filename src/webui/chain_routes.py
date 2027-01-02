@@ -18,7 +18,9 @@ from aleo_types import u32, Transition, ExecuteTransaction, PrivateTransitionInp
     PlaintextFinalizeType, StructPlaintextType, UpdateKeyValue, Value, Plaintext, RemoveKeyValue, FinalizeOperation, \
     NodeType, Fee, Option, Address, RejectedDeployment, \
     DynamicRecordTransitionInput, RecordWithDynamicIDTransitionInput, ExternalRecordWithDynamicIDTransitionInput, \
-    DynamicRecordTransitionOutput, RecordWithDynamicIDTransitionOutput, ExternalRecordWithDynamicIDTransitionOutput
+    DynamicRecordTransitionOutput, RecordWithDynamicIDTransitionOutput, ExternalRecordWithDynamicIDTransitionOutput, \
+    Execution, IntentTransaction, BuiltinTransaction, SignedCall, AcceptedBuiltin, RejectedBuiltin, \
+    AcceptedSignedExecution, RejectedSignedExecution
 from aleo_types.cached import cached_get_key_id, cached_get_mapping_id
 from db import Database
 from util import arc0021
@@ -39,6 +41,13 @@ except ImportError:
         return wrapper
 
 DictList = list[dict[str, Any]]
+
+
+def _inclusion_root(item: Fee | Execution) -> tuple[str, str]:
+    if item.commitments_root is not None:
+        return "Commitments root", str(item.commitments_root)
+    return "Global state root", str(item.global_state_root)
+
 
 @profile  # pyright: ignore [reportUntypedFunctionDecorator]
 @htmx_template("block.jinja2")
@@ -85,11 +94,13 @@ async def block_route(request: Request):
     for ct in block.transactions.transactions:
         # TODO: use proper fee calculation
         # fee_breakdown = await ct.get_fee_breakdown(db)
-        fee = ct.transaction.fee
-        if isinstance(fee, Fee):
-            base_fee, priority_fee = fee.amount
-        elif fee.value is not None:
-            base_fee, priority_fee = fee.value.amount
+        tx = ct.transaction
+        if isinstance(tx, IntentTransaction):
+            base_fee, priority_fee = int(tx.header.base_fee), int(tx.header.priority_fee)
+        elif isinstance(tx.fee, Fee):
+            base_fee, priority_fee = tx.fee.amount
+        elif tx.fee.value is not None:
+            base_fee, priority_fee = tx.fee.value.amount
         else:
             base_fee, priority_fee = 0, 0
         burnt_fee = 0
@@ -173,6 +184,24 @@ async def block_route(request: Request):
                 "priority_fee": priority_fee,
                 "burnt_fee": burnt_fee,
                 "root_transition": f"{root_transition.program_id}/{root_transition.function_name}",
+            }
+            txs.append(t)
+        elif isinstance(ct, (AcceptedBuiltin, RejectedBuiltin, AcceptedSignedExecution, RejectedSignedExecution)):
+            tx = ct.transaction
+            if not isinstance(tx, IntentTransaction):
+                raise HTTPException(status_code=550, detail="Invalid transaction type")
+            payload = tx.payload
+            t = {
+                "tx_id": tx.id,
+                "index": ct.index,
+                "type": "Builtin" if isinstance(tx, BuiltinTransaction) else "SignedExecution",
+                "state": "Rejected" if isinstance(ct, (RejectedBuiltin, RejectedSignedExecution)) else "Accepted",
+                "transitions_count": 0,
+                "base_fee": base_fee - burnt_fee,
+                "priority_fee": priority_fee,
+                "burnt_fee": burnt_fee,
+                "action": f"{payload.program_id}/{payload.function_name}" if isinstance(payload, SignedCall)
+                          else "protocol_vote",
             }
             txs.append(t)
         else:
@@ -270,6 +299,21 @@ async def transaction_route(request: Request):
         else:
             raise HTTPException(status_code=550, detail="Database inconsistent")
         original_txid = await db.get_rejected_transaction_original_id(tx_id)
+    elif isinstance(transaction, IntentTransaction):
+        transaction_type = "Builtin" if isinstance(transaction, BuiltinTransaction) else "SignedExecution"
+        if is_confirmed:
+            if confirmed_transaction is None:
+                raise Unreachable
+            index = confirmed_transaction.index
+            if isinstance(confirmed_transaction, (RejectedBuiltin, RejectedSignedExecution)):
+                transaction_state = "Rejected"
+            else:
+                transaction_state = "Accepted"
+        else:
+            if aborted:
+                transaction_state = "Aborted"
+            else:
+                transaction_state = "Unconfirmed"
     else:
         raise HTTPException(status_code=550, detail="Unsupported transaction type")
 
@@ -293,12 +337,15 @@ async def transaction_route(request: Request):
         block_confirm_time = block_info["confirm_timestamp"]
 
     fee = transaction.fee
-    if isinstance(fee, Fee):
+    if isinstance(transaction, IntentTransaction):
+        base_fee, priority_fee = int(transaction.header.base_fee), int(transaction.header.priority_fee)
+    elif isinstance(fee, Fee):
         base_fee, priority_fee = fee.amount
     elif fee.value is not None:
         base_fee, priority_fee = fee.value.amount
     else:
         base_fee, priority_fee = 0, 0
+    fee_auth = fee if isinstance(fee, Fee) else fee.value
 
     minimum_fee = base_fee
     storage_cost = 0
@@ -306,8 +353,11 @@ async def transaction_route(request: Request):
     constructor_cost = 0
     namespace_cost = 0
     finalize_costs: list[int] = []
+    operation_cost = 0
     burnt = 0
-    detailed_fee_breakdown = isinstance(confirmed_transaction, (AcceptedDeploy, AcceptedExecute))
+    detailed_fee_breakdown = isinstance(
+        confirmed_transaction, (AcceptedDeploy, AcceptedExecute, AcceptedBuiltin, AcceptedSignedExecution)
+    )
     if detailed_fee_breakdown:
         if block_height is None:
             raise HTTPException(status_code=550, detail="Database inconsistent")
@@ -318,6 +368,7 @@ async def transaction_route(request: Request):
         constructor_cost = breakdown.constructor_cost
         namespace_cost = breakdown.namespace_cost
         finalize_costs = breakdown.finalize_costs
+        operation_cost = breakdown.operation_cost
         if priority_fee != breakdown.priority_fee:
             raise HTTPException(status_code=550, detail="Fee mismatch")
         burnt = breakdown.burnt
@@ -340,9 +391,12 @@ async def transaction_route(request: Request):
         "constructor_cost": constructor_cost,
         "namespace_cost": namespace_cost,
         "finalize_costs": finalize_costs,
+        "operation_cost": operation_cost,
         "priority_fee": priority_fee,
         "burnt_fee": burnt,
         "detailed_fee_breakdown": detailed_fee_breakdown,
+        "fee_signature": fee_auth.signature if fee_auth is not None else None,
+        "fee_tvk": fee_auth.tvk if fee_auth is not None else None,
         "first_seen": first_seen,
         "original_txid": original_txid,
         "program_info": program_info,
@@ -364,7 +418,7 @@ async def transaction_route(request: Request):
             }],
         })
     elif isinstance(transaction, ExecuteTransaction):
-        global_state_root = transaction.execution.global_state_root
+        inclusion_root_label, inclusion_root = _inclusion_root(transaction.execution)
         proof = transaction.execution.proof.value
         transitions: DictList = []
 
@@ -384,15 +438,16 @@ async def transaction_route(request: Request):
         else:
             fee_transition = None
         ctx.update({
-            "global_state_root": global_state_root,
+            "inclusion_root_label": inclusion_root_label,
+            "inclusion_root": inclusion_root,
             "proof": proof,
             "proof_trunc": str(proof)[:30] + "..." + str(proof)[-30:] if proof else None,
             "transitions": transitions,
             "fee_transition": fee_transition,
         })
-    elif isinstance(transaction, FeeTransaction): # type: ignore[reportUnnecessaryIsInstance] # future proof
+    elif isinstance(transaction, FeeTransaction):
         fee = cast(Fee, transaction.fee)
-        global_state_root = fee.global_state_root
+        inclusion_root_label, inclusion_root = _inclusion_root(fee)
         proof = fee.proof.value
         transitions = []
         rejected_transitions: DictList = []
@@ -422,13 +477,39 @@ async def transaction_route(request: Request):
         else:
             raise HTTPException(status_code=550, detail="Unsupported transaction type")
         ctx.update({
-            "global_state_root": global_state_root,
+            "inclusion_root_label": inclusion_root_label,
+            "inclusion_root": inclusion_root,
             "proof": proof,
             "proof_trunc": str(proof)[:30] + "..." + str(proof)[-30:] if proof else None,
             "transitions": transitions,
             "rejected_transitions": rejected_transitions,
         })
-
+    elif isinstance(transaction, IntentTransaction): # type: ignore[reportUnnecessaryIsInstance] # future proof
+        header = transaction.header
+        payload = transaction.payload
+        ctx.update({
+            "signer": str(header.signer),
+            "intent_signature": str(transaction.authorization.signature),
+            "expires_at": int(header.expires_at),
+            "intent_state_root": str(header.state_root),
+            "transitions": [],
+        })
+        if isinstance(payload, SignedCall):
+            ctx["call"] = {
+                "program_id": str(payload.program_id),
+                "function_name": str(payload.function_name),
+                "edition": int(payload.edition),
+                "inputs": [str(value) for value in payload.inputs],
+            }
+        else:
+            ctx["vote"] = {
+                "kind": "Deployment freeze" if payload.duration is not None else "Proof switch",
+                "action": {1: "Activate", 2: "Clear"}.get(int(payload.action), str(payload.action)),
+                "duration": None if payload.duration is None else int(payload.duration),
+                "nonce": int(payload.nonce),
+                "expires": int(payload.expires),
+                "signers": [str(entry.signer) for entry in payload.entries],
+            }
     else:
         raise HTTPException(status_code=550, detail="Unsupported transaction type")
 
