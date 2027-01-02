@@ -223,6 +223,18 @@ class DatabaseUtil(DatabaseBase):
                                         transitions.append(fee.transition)
                                     else:
                                         raise RuntimeError("wrong transaction type")
+                                elif isinstance(t, SignedExecutionTransaction):
+                                    # intent rows stay with the now-unconfirmed transaction row
+                                    call = cast(SignedCall, t.payload)
+                                    transitions: list[Transition] = []
+                                    await cur.execute(
+                                        "UPDATE program_function pf SET called = called - 1 "
+                                        "FROM program p "
+                                        "WHERE p.program_id = %s AND p.id = pf.program_id AND pf.name = %s AND p.edition = %s",
+                                        (str(call.program_id), str(call.function_name), int(call.edition))
+                                    )
+                                elif isinstance(t, BuiltinTransaction):
+                                    transitions = []
                                 else:
                                     raise NotImplementedError
                                 for ts in transitions:

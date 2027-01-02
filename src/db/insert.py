@@ -217,6 +217,13 @@ class DatabaseInsert(DatabaseBase):
                 transitions.append(fee.value.transition)
         elif isinstance(transaction, FeeTransaction):
             transitions = [cast(Fee, transaction.fee).transition]
+        elif isinstance(transaction, (BuiltinTransaction, SignedExecutionTransaction)):
+            # intents pay from the signer's public balance without a fee transition
+            header = transaction.header
+            await DatabaseInsert._append_address_fee(
+                cur, str(header.signer), int(header.base_fee) + int(header.priority_fee), height
+            )
+            return
         else:
             raise NotImplementedError
 
@@ -313,22 +320,34 @@ class DatabaseInsert(DatabaseBase):
                         )
 
                 if fee_from is not None:
-                    await cur.execute(
-                        "SELECT id, fee FROM address_fee_history WHERE address = %s "
-                        "ORDER BY id DESC LIMIT 1",
-                        (fee_from,)
-                    )
-                    if (res := await cur.fetchone()) is None:
-                        last_id = None
-                        last_amount = 0
-                    else:
-                        last_id = res["id"]
-                        last_amount = res["fee"]
-                    await cur.execute(
-                        "INSERT INTO address_fee_history (address, fee, height, previous_id) "
-                        "VALUES (%s, %s, %s, %s) RETURNING id",
-                        (fee_from, last_amount + amount, height, last_id)
-                    )
+                    await DatabaseInsert._append_address_fee(cur, fee_from, amount, height)
+
+    @staticmethod
+    async def _append_address_fee(cur: psycopg.AsyncCursor[DictRow], address: str, amount: int, height: int):
+        await cur.execute(
+            "SELECT id, fee FROM address_fee_history WHERE address = %s "
+            "ORDER BY id DESC LIMIT 1",
+            (address,)
+        )
+        if (res := await cur.fetchone()) is None:
+            last_id = None
+            last_amount = 0
+        else:
+            last_id = res["id"]
+            last_amount = res["fee"]
+        await cur.execute(
+            "INSERT INTO address_fee_history (address, fee, height, previous_id) "
+            "VALUES (%s, %s, %s, %s) RETURNING id",
+            (address, last_amount + amount, height, last_id)
+        )
+
+    @staticmethod
+    async def _increment_signed_call_count(cur: psycopg.AsyncCursor[DictRow], call: SignedCall):
+        await cur.execute(
+            "UPDATE program_function pf SET called = called + 1 FROM program p "
+            "WHERE p.program_id = %s AND p.edition = %s AND pf.program_id = p.id AND pf.name = %s",
+            (str(call.program_id), int(call.edition), str(call.function_name))
+        )
 
     @staticmethod
     async def _increment_call_count(cur: psycopg.AsyncCursor[DictRow], transition: Transition, height: int):
@@ -556,14 +575,7 @@ class DatabaseInsert(DatabaseBase):
         if await cur.fetchone() is None:
             raise RuntimeError("failed to insert row into database")
 
-        await cur.execute(
-            "INSERT INTO fee (transaction_id, global_state_root, proof) "
-            "VALUES (%s, %s, %s) RETURNING id",
-            (transaction_db_id, str(fee.global_state_root), fee.proof.dumps())
-        )
-        if (res := await cur.fetchone()) is None:
-            raise RuntimeError("failed to insert row into database")
-        fee_db_id = res["id"]
+        fee_db_id = await DatabaseInsert._insert_fee(cur, fee, transaction_db_id)
 
         await DatabaseInsert._insert_transition(cur, None, fee_db_id, fee.transition, 0, is_rejected, fee_should_exist)
 
@@ -581,10 +593,10 @@ class DatabaseInsert(DatabaseBase):
             else:
                 return
         await cur.execute(
-            "INSERT INTO transaction_execute (transaction_id, global_state_root, proof) "
-            "VALUES (%s, %s, %s) RETURNING id",
-            (transaction_db_id, str(execution.global_state_root),
-             execution.proof.dumps())
+            "INSERT INTO transaction_execute (transaction_id, global_state_root, commitments_root, proof) "
+            "VALUES (%s, %s, %s, %s) RETURNING id",
+            (transaction_db_id, DatabaseInsert._optional_str(execution.global_state_root),
+             DatabaseInsert._optional_str(execution.commitments_root), execution.proof.dumps())
         )
         if (res := await cur.fetchone()) is None:
             raise RuntimeError("failed to insert row into database")
@@ -594,16 +606,62 @@ class DatabaseInsert(DatabaseBase):
             await DatabaseInsert._insert_transition(cur, execute_transaction_db_id, None, transition, ts_index, is_rejected, ts_should_exist)
 
         if fee:
-            await cur.execute(
-                "INSERT INTO fee (transaction_id, global_state_root, proof) "
-                "VALUES (%s, %s, %s) RETURNING id",
-                (transaction_db_id, str(fee.global_state_root), fee.proof.dumps())
-            )
-            if (res := await cur.fetchone()) is None:
-                raise RuntimeError("failed to insert row into database")
-            fee_db_id = res["id"]
+            fee_db_id = await DatabaseInsert._insert_fee(cur, fee, transaction_db_id)
             await DatabaseInsert._insert_transition(cur, None, fee_db_id, fee.transition, 0, is_rejected, ts_should_exist)
         GlobalBlockTimer.end_section(f"    insert execute transaction {transaction_db_id}")
+
+    @staticmethod
+    def _optional_str(value: Any) -> Optional[str]:
+        return str(value) if value is not None else None
+
+    @staticmethod
+    async def _insert_fee(cur: psycopg.AsyncCursor[DictRow], fee: Fee, transaction_db_id: int) -> int:
+        await cur.execute(
+            "INSERT INTO fee (transaction_id, global_state_root, commitments_root, proof, signature, tvk) "
+            "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
+            (transaction_db_id, DatabaseInsert._optional_str(fee.global_state_root),
+             DatabaseInsert._optional_str(fee.commitments_root), fee.proof.dumps(),
+             DatabaseInsert._optional_str(fee.signature), DatabaseInsert._optional_str(fee.tvk))
+        )
+        if (res := await cur.fetchone()) is None:
+            raise RuntimeError("failed to insert row into database")
+        return res["id"]
+
+    @staticmethod
+    async def _insert_intent_transaction(cur: psycopg.AsyncCursor[DictRow],
+                                         transaction: BuiltinTransaction | SignedExecutionTransaction,
+                                         transaction_db_id: int):
+        header = transaction.header
+        common = (
+            transaction_db_id, int(header.network), str(header.genesis), str(header.state_root), int(header.expires_at),
+            int(header.base_fee), int(header.priority_fee), header.salt, str(header.signer),
+        )
+        raw = (header.dump_body(transaction.payload), transaction.authorization.dump(),
+               str(transaction.authorization.signature))
+        if isinstance(transaction, BuiltinTransaction):
+            vote = cast(ProtocolVote, transaction.payload)
+            await cur.execute(
+                "INSERT INTO transaction_builtin (transaction_id, network, genesis, state_root, expires_at, base_fee, "
+                "priority_fee, salt, signer, function_name, control_key, vote_kind, vote_network_id, vote_action, "
+                'vote_duration, vote_nonce, vote_expires, vote_system, entries, body, "authorization", signature) '
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                common + (
+                    "protocol_vote", int(vote.control_key),
+                    "deployment_freeze" if vote.duration is not None else "proof_switch",
+                    int(vote.network_id), int(vote.action), None if vote.duration is None else int(vote.duration),
+                    int(vote.nonce), int(vote.expires), None if vote.duration is not None else "varuna",
+                    json.dumps(vote.entries.json()),
+                ) + raw
+            )
+        else:
+            call = cast(SignedCall, transaction.payload)
+            await cur.execute(
+                "INSERT INTO transaction_signed_execution (transaction_id, network, genesis, state_root, expires_at, "
+                'base_fee, priority_fee, salt, signer, program_id, edition, function_name, body, "authorization", '
+                "signature) "
+                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                common + (str(call.program_id), int(call.edition), str(call.function_name)) + raw
+            )
 
     async def _insert_transaction(self, cur: psycopg.AsyncCursor[DictRow], height: Optional[int], transaction: Transaction,
                                   confirmed_transaction: Optional[ConfirmedTransaction] = None, ct_index: Optional[int] = None,
@@ -722,7 +780,9 @@ class DatabaseInsert(DatabaseBase):
             if not prior_tx:
                 original_transaction_id = None
                 if confirmed_transaction is not None:
-                    if isinstance(confirmed_transaction, (AcceptedDeploy, AcceptedExecute)):
+                    # rejected intents keep their transaction ID
+                    if isinstance(confirmed_transaction, (AcceptedDeploy, AcceptedExecute, AcceptedBuiltin, RejectedBuiltin,
+                                                          AcceptedSignedExecution, RejectedSignedExecution)):
                         original_transaction_id = str(confirmed_transaction.transaction.id)
                     else:
                         original_transaction_id = aleo_explorer_rust.rejected_tx_original_id(confirmed_transaction.dump())
@@ -758,6 +818,9 @@ class DatabaseInsert(DatabaseBase):
                                                                      cast(Fee, transaction.fee), transaction_db_id,
                                                                      is_rejected=True)
 
+            elif isinstance(transaction, (BuiltinTransaction, SignedExecutionTransaction)): # intent / unconfirmed
+                await DatabaseInsert._insert_intent_transaction(cur, transaction, transaction_db_id)
+
         # confirming tx
         if confirmed_transaction is not None:
             if height is None:
@@ -791,20 +854,23 @@ class DatabaseInsert(DatabaseBase):
                 else:
                     raise NotImplementedError
 
-            elif isinstance(confirmed_transaction, AcceptedExecute):
+            elif isinstance(confirmed_transaction, (AcceptedExecute, AcceptedBuiltin, AcceptedSignedExecution)):
                 if reject_reasons[ct_index] is not None:
-                    raise RuntimeError("expected no rejected reason for accepted execute transaction")
+                    raise RuntimeError("expected no rejected reason for accepted transaction")
 
-            elif isinstance(confirmed_transaction, (RejectedDeploy, RejectedExecute)):
+            elif isinstance(confirmed_transaction, (RejectedDeploy, RejectedExecute, RejectedBuiltin, RejectedSignedExecution)):
                 if reject_reasons[ct_index] is None:
                     raise RuntimeError("expected a rejected reason for rejected transaction")
                 await cur.execute("UPDATE confirmed_transaction SET reject_reason = %s WHERE id = %s",
                                   (reject_reasons[ct_index], confirmed_transaction_db_id))
             transitions: list[Transition] = []
-            if isinstance(transaction, ExecuteTransaction):
+            fee = None
+            if isinstance(transaction, SignedExecutionTransaction):
+                await DatabaseInsert._increment_signed_call_count(cur, cast(SignedCall, transaction.payload))
+            elif isinstance(transaction, ExecuteTransaction):
                 transitions.extend(transaction.execution.transitions)
                 fee = cast(Option[Fee], transaction.fee).value
-            else:
+            elif not isinstance(transaction, BuiltinTransaction):
                 fee = cast(Fee, transaction.fee)
                 if isinstance(confirmed_transaction, RejectedExecute):
                     rejected = cast(RejectedExecution, confirmed_transaction.rejected)
@@ -1503,8 +1569,11 @@ class DatabaseInsert(DatabaseBase):
                     # supply_tracker.burn(await block.get_total_burnt_fee(cast("Database", self)))
                     for ct in block.transactions:
                         ct: ConfirmedTransaction
-                        fee = ct.transaction.fee
-                        if isinstance(fee, Fee):
+                        tx = ct.transaction
+                        fee = tx.fee
+                        if isinstance(tx, (BuiltinTransaction, SignedExecutionTransaction)):
+                            supply_tracker.burn(int(tx.header.base_fee))
+                        elif isinstance(fee, Fee):
                             supply_tracker.burn(fee.amount[0])
                         elif fee.value is not None:
                             supply_tracker.burn(fee.value.amount[0])
@@ -1532,8 +1601,9 @@ class DatabaseInsert(DatabaseBase):
                         "INSERT INTO block (height, block_hash, previous_hash, previous_state_root, transactions_root, "
                         "finalize_root, ratifications_root, solutions_root, subdag_root, round, cumulative_weight, "
                         "cumulative_proof_target, coinbase_target, proof_target, last_coinbase_target, "
-                        "last_coinbase_timestamp, timestamp, block_reward, coinbase_reward, total_supply, confirm_timestamp) "
-                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+                        "last_coinbase_timestamp, timestamp, block_reward, coinbase_reward, total_supply, confirm_timestamp, "
+                        "commitments_root) "
+                        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
                         "RETURNING id",
                         (block.height, str(block.block_hash), str(block.previous_hash), str(block.header.previous_state_root),
                          str(block.header.transactions_root), str(block.header.finalize_root), str(block.header.ratifications_root),
@@ -1541,7 +1611,8 @@ class DatabaseInsert(DatabaseBase):
                          block.header.metadata.cumulative_weight, block.header.metadata.cumulative_proof_target,
                          block.header.metadata.coinbase_target, block.header.metadata.proof_target,
                          block.header.metadata.last_coinbase_target, block.header.metadata.last_coinbase_timestamp,
-                         block.header.metadata.timestamp, block_reward, coinbase_reward, supply_tracker.supply, 0)
+                         block.header.metadata.timestamp, block_reward, coinbase_reward, supply_tracker.supply, 0,
+                         DatabaseInsert._optional_str(block.header.commitments_root))
                     ) # total supply will be rewritten after everything
                     if (res := await cur.fetchone()) is None:
                         raise RuntimeError("failed to insert row into database")

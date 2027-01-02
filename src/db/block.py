@@ -34,7 +34,48 @@ class DatabaseBlock(DatabaseBase):
                 last_coinbase_target=u64(block["last_coinbase_target"]),
                 last_coinbase_timestamp=i64(block["last_coinbase_timestamp"]),
                 timestamp=i64(block["timestamp"]),
-            )
+            ),
+            commitments_root=CommitmentsRoot.loads(block["commitments_root"]) if block["commitments_root"] is not None else None,
+        )
+
+    @staticmethod
+    def _load_proof(proof: Optional[str]) -> Option[Proof]:
+        return Option[Proof](Proof.loads(proof) if proof is not None else None)
+
+    @staticmethod
+    def _load_execution(row: dict[str, Any], transitions: list[Transition]) -> Execution:
+        return Execution(
+            transitions=Vec[Transition, u8](transitions),
+            global_state_root=StateRoot.loads(row["global_state_root"]) if row["global_state_root"] is not None else None,
+            commitments_root=CommitmentsRoot.loads(row["commitments_root"]) if row["commitments_root"] is not None else None,
+            proof=DatabaseBlock._load_proof(row["proof"]),
+        )
+
+    @staticmethod
+    def _load_fee(row: dict[str, Any], transition: Transition, prefix: str = "") -> Fee:
+        global_state_root = row[prefix + "global_state_root"]
+        commitments_root = row[prefix + "commitments_root"]
+        signature = row[prefix + "signature"]
+        tvk = row[prefix + "tvk"]
+        return Fee(
+            transition=transition,
+            global_state_root=StateRoot.loads(global_state_root) if global_state_root is not None else None,
+            commitments_root=CommitmentsRoot.loads(commitments_root) if commitments_root is not None else None,
+            proof=DatabaseBlock._load_proof(row[prefix + "proof"]),
+            signature=Signature.loads(signature) if signature is not None else None,
+            tvk=Field.loads(tvk) if tvk is not None else None,
+        )
+
+    @staticmethod
+    def _load_intent_transaction(builtin: bool, transaction_id: str, body: bytes, authorization: bytes
+                                 ) -> BuiltinTransaction | SignedExecutionTransaction:
+        tx_type = BuiltinTransaction if builtin else SignedExecutionTransaction
+        header, payload = IntentHeader.load_body(BytesIO(body), tx_type.payload_type)
+        return tx_type(
+            id_=TransactionID.loads(transaction_id),
+            header=header,
+            payload=payload,
+            authorization=IntentAuthorization.load(BytesIO(authorization)),
         )
 
     @staticmethod
@@ -436,7 +477,7 @@ class DatabaseBlock(DatabaseBase):
                         if deploy is None:
                             raise RuntimeError("database inconsistent")
                         await cur.execute(
-                            "SELECT id, global_state_root, proof FROM fee WHERE transaction_id = %s",
+                            "SELECT id, global_state_root, commitments_root, proof, signature, tvk FROM fee WHERE transaction_id = %s",
                             (transaction["id"],)
                         )
                         fee = await cur.fetchone()
@@ -464,11 +505,7 @@ class DatabaseBlock(DatabaseBase):
                                 ),
                                 verifying_keys=Vec[Tuple[Identifier, VerifyingKey, Certificate], u16].load(BytesIO(deploy["verifying_keys"])),
                             ),
-                            fee=Fee(
-                                transition=await self._get_transition_from_dict(fee_transition, conn),
-                                global_state_root=StateRoot.loads(fee["global_state_root"]),
-                                proof=Option[Proof](Proof.loads(fee["proof"])),
-                            ),
+                            fee=self._load_fee(fee, await self._get_transition_from_dict(fee_transition, conn)),
                             owner=ProgramOwner(
                                 address=Address.loads("aleo1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq3ljyzc"),
                                 signature=Signature(
@@ -483,7 +520,7 @@ class DatabaseBlock(DatabaseBase):
                         )
                     elif transaction["type"] == Transaction.Type.Execute.name:
                         await cur.execute(
-                            "SELECT id, global_state_root, proof FROM transaction_execute WHERE transaction_id = %s",
+                            "SELECT id, global_state_root, commitments_root, proof FROM transaction_execute WHERE transaction_id = %s",
                             (transaction["id"],)
                         )
                         execute = await cur.fetchone()
@@ -498,7 +535,7 @@ class DatabaseBlock(DatabaseBase):
                         for transition in transitions:
                             tss.append(await self._get_transition_from_dict(transition, conn))
                         await cur.execute(
-                            "SELECT id, global_state_root, proof FROM fee WHERE transaction_id = %s",
+                            "SELECT id, global_state_root, commitments_root, proof, signature, tvk FROM fee WHERE transaction_id = %s",
                             (transaction["id"],)
                         )
                         fee = await cur.fetchone()
@@ -507,19 +544,26 @@ class DatabaseBlock(DatabaseBase):
                             fee_transition = await cur.fetchone()
                             if fee_transition is None:
                                 raise ValueError("fee transition not found")
-                            fee = Fee(
-                                transition=await self._get_transition_from_dict(fee_transition, conn),
-                                global_state_root=StateRoot.loads(fee["global_state_root"]),
-                                proof=Option[Proof](Proof.loads(fee["proof"])),
-                            )
+                            fee = self._load_fee(fee, await self._get_transition_from_dict(fee_transition, conn))
                         tx = ExecuteTransaction(
                             id_=TransactionID.loads(transaction["transaction_id"]),
-                            execution=Execution(
-                                transitions=Vec[Transition, u8](tss),
-                                global_state_root=StateRoot.loads(execute["global_state_root"]),
-                                proof=Option[Proof](Proof.loads(execute["proof"])),
-                            ),
+                            execution=self._load_execution(execute, tss),
                             fee=Option[Fee](fee),
+                        )
+                    elif transaction["type"] in (Transaction.Type.Builtin.name, Transaction.Type.SignedExecution.name):
+                        builtin = transaction["type"] == Transaction.Type.Builtin.name
+                        table = "transaction_builtin" if builtin else "transaction_signed_execution"
+                        await cur.execute(
+                            psycopg.sql.SQL('SELECT body, "authorization" FROM {} WHERE transaction_id = %s').format(
+                                psycopg.sql.Identifier(table)
+                            ),
+                            (transaction["id"],)
+                        )
+                        intent = await cur.fetchone()
+                        if intent is None:
+                            raise RuntimeError("database inconsistent")
+                        tx = self._load_intent_transaction(
+                            builtin, transaction["transaction_id"], intent["body"], intent["authorization"]
                         )
                     elif transaction["type"] == Transaction.Type.Fee.name:
                         raise ValueError("transaction is confirmed")
@@ -648,12 +692,20 @@ class DatabaseBlock(DatabaseBase):
                                       OR (fee_transition.function_name = 'fee_private' AND ti.index IN (1, 2))
                                   )
                             ) AS fee_inputs,
+                            (
+                                SELECT base_fee + priority_fee FROM transaction_builtin WHERE transaction_id = tx.id
+                                UNION ALL
+                                SELECT base_fee + priority_fee FROM transaction_signed_execution WHERE transaction_id = tx.id
+                            ) AS intent_fee,
                             CASE
                                 WHEN ct.type IN ('AcceptedDeploy', 'RejectedDeploy') THEN 'Deploy'
+                                WHEN ct.type IN ('AcceptedBuiltin', 'RejectedBuiltin') THEN 'Builtin'
+                                WHEN ct.type IN ('AcceptedSignedExecution', 'RejectedSignedExecution') THEN 'SignedExecution'
                                 ELSE 'Execute'
                             END AS type,
                             CASE
-                                WHEN ct.type IN ('AcceptedDeploy', 'AcceptedExecute') THEN 'Accepted'
+                                WHEN ct.type IN ('AcceptedDeploy', 'AcceptedExecute', 'AcceptedBuiltin',
+                                                 'AcceptedSignedExecution') THEN 'Accepted'
                                 ELSE 'Rejected'
                             END AS status,
                             CASE WHEN ct.type = 'AcceptedExecute' THEN (
@@ -675,7 +727,11 @@ class DatabaseBlock(DatabaseBase):
                     for transaction in transactions:
                         fee_inputs = transaction.pop("fee_inputs")
                         split_count = transaction.pop("split_count")
-                        transaction["fee"] = self._transaction_list_fee(fee_inputs) + split_count * 10_000
+                        intent_fee = transaction.pop("intent_fee")
+                        if intent_fee is not None:
+                            transaction["fee"] = intent_fee
+                        else:
+                            transaction["fee"] = self._transaction_list_fee(fee_inputs) + split_count * 10_000
                     return transactions
                 except Exception as e:
                     await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
@@ -715,6 +771,11 @@ class DatabaseBlock(DatabaseBase):
                                       OR (fee_transition.function_name = 'fee_private' AND ti.index IN (1, 2))
                                   )
                             ) AS fee_inputs,
+                            (
+                                SELECT base_fee + priority_fee FROM transaction_builtin WHERE transaction_id = tx.id
+                                UNION ALL
+                                SELECT base_fee + priority_fee FROM transaction_signed_execution WHERE transaction_id = tx.id
+                            ) AS intent_fee,
                             tx.type::text AS type,
                             'Unconfirmed' AS status
                         FROM transaction tx
@@ -726,7 +787,9 @@ class DatabaseBlock(DatabaseBase):
                     )
                     transactions = await cur.fetchall()
                     for transaction in transactions:
-                        transaction["fee"] = self._transaction_list_fee(transaction.pop("fee_inputs"))
+                        intent_fee = transaction.pop("intent_fee")
+                        fee_inputs = transaction.pop("fee_inputs")
+                        transaction["fee"] = intent_fee if intent_fee is not None else self._transaction_list_fee(fee_inputs)
                     return transactions
                 except Exception as e:
                     await self.message_callback(ExplorerMessage(ExplorerMessage.Type.DatabaseError, e))
@@ -880,13 +943,10 @@ class DatabaseBlock(DatabaseBase):
                         fee_transition = preloaded["transitions_by_fee"].get(fee_dict["fee_id"])
                     if fee_transition is None:
                         raise ValueError("fee transition not found")
-                    proof = None
-                    if fee_dict["fee_proof"] is not None:
-                        proof = Proof.loads(fee_dict["fee_proof"])
-                    fee = Fee(
-                        transition=await DatabaseBlock._get_transition_from_dict(fee_transition, conn, preloaded=preloaded),
-                        global_state_root=StateRoot.loads(fee_dict["fee_global_state_root"]),
-                        proof=Option[Proof](proof),
+                    fee = DatabaseBlock._load_fee(
+                        fee_dict,
+                        await DatabaseBlock._get_transition_from_dict(fee_transition, conn, preloaded=preloaded),
+                        "fee_",
                     )
                     if confirmed_transaction["confirmed_transaction_type"] == ConfirmedTransaction.Type.AcceptedDeploy.name:
                         program_data = cast(dict[str, Any], program_data)
@@ -956,28 +1016,17 @@ class DatabaseBlock(DatabaseBase):
                         if fee_transition is None:
                             print(transaction)
                             raise ValueError("fee transition not found")
-                        proof = None
-                        if fee["fee_proof"] is not None:
-                            proof = Proof.loads(fee["fee_proof"])
-                        fee = Fee(
-                            transition=await DatabaseBlock._get_transition_from_dict(fee_transition, conn, preloaded=preloaded),
-                            global_state_root=StateRoot.loads(fee["fee_global_state_root"]),
-                            proof=Option[Proof](proof),
+                        fee = DatabaseBlock._load_fee(
+                            fee,
+                            await DatabaseBlock._get_transition_from_dict(fee_transition, conn, preloaded=preloaded),
+                            "fee_",
                         )
-                    if execute_transaction["proof"] is None:
-                        proof = None
-                    else:
-                        proof = Proof.loads(execute_transaction["proof"])
                     if confirmed_transaction["confirmed_transaction_type"] == ConfirmedTransaction.Type.AcceptedExecute.name:
                         ctx = AcceptedExecute(
                             index=u32(confirmed_transaction["index"]),
                             transaction=ExecuteTransaction(
                                 id_=TransactionID.loads(transaction["transaction_id"]),
-                                execution=Execution(
-                                    transitions=Vec[Transition, u8](tss),
-                                    global_state_root=StateRoot.loads(execute_transaction["global_state_root"]),
-                                    proof=Option[Proof](proof),
-                                ),
+                                execution=DatabaseBlock._load_execution(execute_transaction, tss),
                                 fee=Option[Fee](fee),
                             ),
                             finalize=Vec[FinalizeOperation, u16](f),
@@ -992,14 +1041,28 @@ class DatabaseBlock(DatabaseBase):
                                 fee=fee,
                             ),
                             rejected=RejectedExecution(
-                                execution=Execution(
-                                    transitions=Vec[Transition, u8](tss),
-                                    global_state_root=StateRoot.loads(execute_transaction["global_state_root"]),
-                                    proof=Option[Proof](proof),
-                                )
+                                execution=DatabaseBlock._load_execution(execute_transaction, tss),
                             ),
                             finalize=Vec[FinalizeOperation, u16](f),
                         )
+                case (ConfirmedTransaction.Type.AcceptedBuiltin.name | ConfirmedTransaction.Type.RejectedBuiltin.name
+                      | ConfirmedTransaction.Type.AcceptedSignedExecution.name
+                      | ConfirmedTransaction.Type.RejectedSignedExecution.name):
+                    intent_types = {
+                        ConfirmedTransaction.Type.AcceptedBuiltin.name: AcceptedBuiltin,
+                        ConfirmedTransaction.Type.RejectedBuiltin.name: RejectedBuiltin,
+                        ConfirmedTransaction.Type.AcceptedSignedExecution.name: AcceptedSignedExecution,
+                        ConfirmedTransaction.Type.RejectedSignedExecution.name: RejectedSignedExecution,
+                    }
+                    intent_type = intent_types[confirmed_transaction["confirmed_transaction_type"]]
+                    ctx = intent_type(
+                        index=u32(confirmed_transaction["index"]),
+                        transaction=DatabaseBlock._load_intent_transaction(
+                            intent_type in (AcceptedBuiltin, RejectedBuiltin), transaction["transaction_id"],
+                            transaction["intent_body"], transaction["intent_authorization"],
+                        ),
+                        finalize=Vec[FinalizeOperation, u16](f),
+                    )
                 case _:
                     raise NotImplementedError
             return ctx
@@ -1038,17 +1101,36 @@ class DatabaseBlock(DatabaseBase):
                     elif confirmed_transaction_type == ConfirmedTransaction.Type.AcceptedExecute.name or \
                         confirmed_transaction_type == ConfirmedTransaction.Type.RejectedExecute.name:
                         await cur.execute(
-                            "SELECT id as transaction_execute_id, global_state_root, proof FROM transaction_execute WHERE transaction_id = %s",
+                            "SELECT id as transaction_execute_id, global_state_root, commitments_root, proof "
+                            "FROM transaction_execute WHERE transaction_id = %s",
                             (confirmed_transaction["transaction_db_id"],)
                         )
                         execute = await cur.fetchone()
                         if execute is None:
                             raise RuntimeError("database inconsistent")
                         confirmed_transaction.update(execute)
+                    elif confirmed_transaction_type in (ConfirmedTransaction.Type.AcceptedBuiltin.name,
+                                                        ConfirmedTransaction.Type.RejectedBuiltin.name,
+                                                        ConfirmedTransaction.Type.AcceptedSignedExecution.name,
+                                                        ConfirmedTransaction.Type.RejectedSignedExecution.name):
+                        table = "transaction_builtin" if "Builtin" in confirmed_transaction_type else "transaction_signed_execution"
+                        await cur.execute(
+                            psycopg.sql.SQL(
+                                'SELECT body as intent_body, "authorization" as intent_authorization '
+                                "FROM {} WHERE transaction_id = %s"
+                            ).format(psycopg.sql.Identifier(table)),
+                            (confirmed_transaction["transaction_db_id"],)
+                        )
+                        intent = await cur.fetchone()
+                        if intent is None:
+                            raise RuntimeError("database inconsistent")
+                        confirmed_transaction.update(intent)
                     else:
                         raise NotImplementedError
                     await cur.execute(
-                        "SELECT id as fee_id, global_state_root as fee_global_state_root, proof as fee_proof "
+                        "SELECT id as fee_id, global_state_root as fee_global_state_root, "
+                        "commitments_root as fee_commitments_root, proof as fee_proof, "
+                        "signature as fee_signature, tvk as fee_tvk "
                         "FROM fee WHERE transaction_id = %s",
                         (confirmed_transaction["transaction_db_id"],)
                     )
@@ -1312,10 +1394,16 @@ class DatabaseBlock(DatabaseBase):
                        td.owner AS owner,
                        te.id AS transaction_execute_id,
                        te.global_state_root AS global_state_root,
+                       te.commitments_root AS commitments_root,
                        te.proof AS proof,
                        f.id AS fee_id,
                        f.global_state_root AS fee_global_state_root,
-                       f.proof AS fee_proof
+                       f.commitments_root AS fee_commitments_root,
+                       f.proof AS fee_proof,
+                       f.signature AS fee_signature,
+                       f.tvk AS fee_tvk,
+                       ti.body AS intent_body,
+                       ti."authorization" AS intent_authorization
                 FROM confirmed_transaction ct
                 JOIN transaction t ON t.confirmed_transaction_id = ct.id
                 LEFT JOIN LATERAL (
@@ -1325,17 +1413,22 @@ class DatabaseBlock(DatabaseBase):
                     ORDER BY id LIMIT 1
                 ) td ON TRUE
                 LEFT JOIN LATERAL (
-                    SELECT id, global_state_root, proof
+                    SELECT id, global_state_root, commitments_root, proof
                     FROM transaction_execute
                     WHERE transaction_id = t.id
                     ORDER BY id LIMIT 1
                 ) te ON TRUE
                 LEFT JOIN LATERAL (
-                    SELECT id, global_state_root, proof
+                    SELECT id, global_state_root, commitments_root, proof, signature, tvk
                     FROM fee
                     WHERE transaction_id = t.id
                     ORDER BY id LIMIT 1
                 ) f ON TRUE
+                LEFT JOIN LATERAL (
+                    SELECT body, "authorization" FROM transaction_builtin WHERE transaction_id = t.id
+                    UNION ALL
+                    SELECT body, "authorization" FROM transaction_signed_execution WHERE transaction_id = t.id
+                ) ti ON TRUE
                 WHERE ct.block_id = %s
                 ORDER BY ct."index"
                 """,
